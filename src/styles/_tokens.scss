@@ -136,6 +136,11 @@
     --heightColumnHeader: calc(
         var(--sizeControlLg) + var(--space6) + var(--borderWidth)
     );
+    --paddingFloatingControls: var(--space4);
+    --heightFloatingControlsMobile: calc(
+        var(--sizeControlTouch) + 2 *
+            (var(--paddingFloatingControls) + var(--borderWidth))
+    );
     --widthColumn: 360px;
     --widthColumnMin: 240px;
     --widthOnboarding: 440px;

@@ -491,6 +491,12 @@
             scroll-snap-stop: always;
         }
 
+        &__content {
+            padding-bottom: calc(
+                var(--padding) + var(--heightFloatingControlsMobile)
+            );
+        }
+
         &__empty {
             flex: 1;
             display: flex;

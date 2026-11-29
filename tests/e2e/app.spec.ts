@@ -98,6 +98,24 @@ for (const viewport of [
     })
 }
 
+test('the last card scrolls above the floating controls on mobile', async ({
+    page,
+}) => {
+    await page.setViewportSize({width: 320, height: 568})
+    await page.emulateMedia({reducedMotion: 'reduce'})
+    await preparePage(page, {state: initialState(1)})
+    await page.goto('/')
+
+    const content = page.locator('.columns__content')
+    const cards = content.locator('.feed__item')
+    await expect(cards).toHaveCount(40)
+    await content.evaluate((el) => (el.scrollTop = el.scrollHeight))
+
+    const lastCard = (await cards.last().boundingBox())!
+    const controls = (await page.locator('.fab').boundingBox())!
+    expect(lastCard.y + lastCard.height).toBeLessThan(controls.y)
+})
+
 test('first local render does not wait for network and offline settings work', async ({
     page,
 }) => {
