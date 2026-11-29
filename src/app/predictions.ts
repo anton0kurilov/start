@@ -6,6 +6,11 @@ import {
     normalizeClickObservation,
 } from '../scripts/click-observations.js'
 import {createPredictionStorage} from './prediction-storage.ts'
+import type {
+    ClickForecast,
+    PredictionContext,
+    PredictionSnapshot,
+} from './shadow-predictions.ts'
 import type {Card} from './types'
 
 export type PredictionHistoryStatus = 'loading' | 'ready' | 'error'
@@ -25,25 +30,15 @@ export function createPredictions({
     now = Date.now,
     onStatus = (_status: PredictionHistoryStatus) => {},
     storageFactory = (options) => createPredictionStorage<Observation>(options),
-    forecast = (
-        _snapshot: Record<string, unknown>,
-        _context: Record<string, unknown>,
-    ) =>
-        ({predictions: {a1: null, b: null}, versions: {}}) as {
-            predictions: Record<string, number | null>
-            versions: Record<string, unknown>
-        },
+    forecast = () => ({predictions: {a1: null, b: null}, versions: {}}),
 }: {
     now?: () => number
     onStatus?: (status: PredictionHistoryStatus) => void
     storageFactory?: StorageFactory
     forecast?: (
-        snapshot: Record<string, unknown>,
-        context: Record<string, unknown>,
-    ) => {
-        predictions: Record<string, number | null>
-        versions: Record<string, unknown>
-    }
+        snapshot: PredictionSnapshot,
+        context: PredictionContext,
+    ) => ClickForecast
 } = {}) {
     let epoch = 0
     let activeGeneration: string | undefined
@@ -190,6 +185,7 @@ export function createPredictions({
             ...context,
             referenceTime: recordedAt,
             firstShownAt: recordedAt,
+            exposureSource: kind,
         })
         const frozenForecast = structuredClone(
             forecast(snapshot, frozenContext),
@@ -207,7 +203,12 @@ export function createPredictions({
                     itemKey,
                     firstShownAt: recordedAt,
                     snapshot,
-                    context: frozenContext,
+                    context: {
+                        ...frozenContext,
+                        ...(frozenForecast.bMissingReason
+                            ? {bMissingReason: frozenForecast.bMissingReason}
+                            : {}),
+                    },
                     // Legacy scores are not calibrated CTR predictions.
                     predictions: {legacy: null, ...frozenForecast.predictions},
                     versions: {legacy: 2, ...frozenForecast.versions},

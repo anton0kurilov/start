@@ -18,6 +18,55 @@ export function evaluateClickProbabilities(
         throw new TypeError('A prediction key is required')
     validateBoundaries(boundaries)
     const {eligible, invalidCount} = eligibleRows(observations, now)
+    return summarizeProbabilities(
+        eligible,
+        predictionKey,
+        invalidCount,
+        boundaries,
+    )
+}
+
+export function evaluateShadowPredictions(observations, now) {
+    requireTime(now)
+    const {eligible, invalidCount} = eligibleRows(observations, now)
+    const shown = eligible.filter(({context}) => {
+        if (context.exposureSource !== undefined)
+            return context.exposureSource === 'exposure'
+        // Older captures set column only for the visibility tracker.
+        return context.column === 'folder' || context.column === 'recommended'
+    })
+    const common = []
+    const bMissingReasons = new Map()
+    for (const row of shown) {
+        if (validProbability(row.predictions.b)) {
+            if (validProbability(row.predictions.a1)) common.push(row)
+        } else {
+            const reason = row.context.bMissingReason || 'unknown'
+            const key = typeof reason === 'string' ? reason : 'unknown'
+            bMissingReasons.set(key, (bMissingReasons.get(key) || 0) + 1)
+        }
+    }
+    return {
+        published: false,
+        excludedWithoutExposure: eligible.length - shown.length,
+        bMissingReasons: Object.fromEntries(bMissingReasons),
+        all: {
+            a1: summarizeProbabilities(shown, 'a1', invalidCount),
+            b: summarizeProbabilities(shown, 'b', invalidCount),
+        },
+        common: {
+            a1: summarizeProbabilities(common, 'a1'),
+            b: summarizeProbabilities(common, 'b'),
+        },
+    }
+}
+
+function summarizeProbabilities(
+    eligible,
+    predictionKey,
+    invalidCount = 0,
+    boundaries = DEFAULT_BOUNDARIES,
+) {
     const bins = boundaries.slice(0, -1).map((lower, index) => ({
         lower,
         upper: boundaries[index + 1],

@@ -73,25 +73,53 @@ test('shadow predictions train only mature history and log future candidate prob
         now = CLICK_WINDOW_MS + 20000
     const snapshot = {title: 'Практический разбор'}
     assert.equal(
-        model.predict(snapshot, {referenceTime: now}).predictions.b,
-        null,
+        model.predict(snapshot, {referenceTime: now}).bMissingReason,
+        'training-not-started',
     )
     await model.prepare(rows, now)
     await model.prepareItem(snapshot)
     const forecast = model.predict(snapshot, {referenceTime: now})
     assert.ok(forecast.predictions.a1 > 0 && forecast.predictions.a1 < 1)
     assert.ok(forecast.predictions.b > 0 && forecast.predictions.b < 1)
+    assert.equal(forecast.bMissingReason, null)
     assert.equal(forecast.versions.calibration, 'unvalidated-shadow-v1')
     assert.equal(
         model.predict(snapshot, {referenceTime: 0}).predictions.b,
         null,
     )
-    assert.equal(model.report(rows, now).published, false)
     model.dispose()
     assert.equal(
         model.predict(snapshot, {referenceTime: now}).predictions.b,
         null,
     )
+})
+
+test('B distinguishes an absent vector, a pending embedding and an encoder failure', async () => {
+    let rejectEmbedding
+    const vector = Array.from({length: 312}, (_, i) => (i === 0 ? 1 : 0))
+    const model = createShadowPredictions({
+        embed: (text) =>
+            text === 'New post' && !rejectEmbedding
+                ? new Promise((_, reject) => {
+                      rejectEmbedding = reject
+                  })
+                : Promise.resolve(vector),
+        createWorker: worker,
+    })
+    const now = CLICK_WINDOW_MS + 20000
+    await model.prepare(cohort(), now)
+    const snapshot = {title: 'New post'}
+    const predict = () => model.predict(snapshot, {referenceTime: now})
+    assert.equal(predict().bMissingReason, 'embedding-cache-miss')
+    const embedding = model.prepareItem(snapshot)
+    assert.equal(predict().bMissingReason, 'embedding-in-progress')
+    await Promise.resolve()
+    rejectEmbedding(new Error('Encoder failed'))
+    await embedding
+    assert.equal(predict().bMissingReason, 'embedding-failed')
+    await model.prepareItem(snapshot)
+    assert.equal(predict().bMissingReason, null)
+    model.dispose()
 })
 test('immature positives cannot create a trained shadow head', async () => {
     let workers = 0

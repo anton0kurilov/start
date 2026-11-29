@@ -13,7 +13,12 @@ import {
 import {normalizeHttpUrl, normalizeUrl} from '../scripts/utils.js'
 import {createPredictions, type PredictionHistoryStatus} from './predictions.ts'
 import {createSemantics, SEMANTIC_DOWNLOAD_BYTES} from './semantics.ts'
-import type {createShadowPredictions} from './shadow-predictions.ts'
+import type {
+    ClickForecast,
+    PredictionContext,
+    PredictionSnapshot,
+    createShadowPredictions,
+} from './shadow-predictions.ts'
 import type {
     AppViewState,
     Card,
@@ -186,6 +191,27 @@ export function createAppController({
         if (repository) await repository.dispatch(commands)
         else legacy()
     }
+    function forecast(
+        snapshot: PredictionSnapshot,
+        context: PredictionContext,
+    ): ClickForecast {
+        const result = shadow?.predict(snapshot, context)
+        if (
+            result &&
+            (result.predictions.b !== null || semantics?.status !== 'error')
+        )
+            return result
+        const bMissingReason = !api.getState().settings.semanticEnabled
+            ? 'semantic-disabled'
+            : semantics?.status === 'error'
+              ? 'encoder-error'
+              : 'encoder-not-ready'
+        return {
+            predictions: {a1: null, b: null, ...result?.predictions},
+            versions: result?.versions || {},
+            bMissingReason,
+        }
+    }
     function signal(
         kind: string,
         card: Card,
@@ -204,19 +230,20 @@ export function createAppController({
             ...context,
             referenceTime: recordedAt,
             firstShownAt: recordedAt,
+            exposureSource: kind,
         }
-        const forecast = shadow?.predict(snapshot, frozen) || {
-            predictions: {a1: null, b: null},
-            versions: {},
-        }
+        const {predictions, versions, bMissingReason} = forecast(
+            snapshot,
+            frozen,
+        )
         return command('item.signal', {
             signal: kind,
             itemKey: card.itemKey,
             recordedAt,
             snapshot,
-            context: frozen,
-            predictions: {legacy: null, ...forecast.predictions},
-            versions: {legacy: 2, ...forecast.versions},
+            context: {...frozen, ...(bMissingReason ? {bMissingReason} : {})},
+            predictions: {legacy: null, ...predictions},
+            versions: {legacy: 2, ...versions},
             profileId: repository?.profile.learnerId,
             deviceId: repository?.profile.deviceId,
             generation: repository?.profile.generation,
@@ -436,11 +463,7 @@ export function createAppController({
             ...(repository
                 ? {storageFactory: repositoryPredictionStorage(repository, now)}
                 : {}),
-            forecast: (snapshot, context) =>
-                shadow?.predict(snapshot, context) || {
-                    predictions: {a1: null, b: null},
-                    versions: {},
-                },
+            forecast,
             onStatus(status) {
                 predictionHistory = status
                 publish()
@@ -812,8 +835,13 @@ export function createAppController({
             let evaluation = null
             let evaluationError: string | undefined
             try {
-                evaluation =
-                    shadow?.report(predictionData.observations, now()) || null
+                const exportedAt = now()
+                const {evaluateShadowPredictions} =
+                    await import('../scripts/click-calibration.js')
+                evaluation = evaluateShadowPredictions(
+                    predictionData.observations,
+                    exportedAt,
+                )
             } catch {
                 // Derived diagnostics must never prevent a lossless backup.
                 evaluationError =

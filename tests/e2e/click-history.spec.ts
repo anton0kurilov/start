@@ -1,4 +1,5 @@
 import {test, expect, type Page} from '@playwright/test'
+import {readFile} from 'node:fs/promises'
 import {
     initialState,
     feedXml,
@@ -56,4 +57,23 @@ test('click history survives reload and preserves click followed by dismiss', as
     expect(row.outcome).toBeNull()
     expect(row.deadlineAt - row.firstShownAt).toBe(86400000)
     expect(row.predictions.legacy).toBeNull()
+    expect(row.context.exposureSource).toBe('exposure')
+    expect(row.context.bMissingReason).toBe('semantic-disabled')
+
+    await page.clock.setSystemTime(row.deadlineAt + 1)
+    await page.getByRole('button', {name: 'Настройки', exact: true}).click()
+    await page.locator('[data-settings-section="transfer"]').click()
+    const download = page.waitForEvent('download')
+    await page.getByRole('button', {name: 'Экспортировать в JSON'}).click()
+    const path = await (await download).path()
+    const {predictionData} = JSON.parse(await readFile(path!, 'utf8'))
+    const exported = predictionData.observations.find(
+        (observation: {itemKey: string}) => observation.itemKey === key,
+    )
+    expect(exported.context).toEqual(row.context)
+    expect(predictionData.evaluation.all.b.eligibleCount).toBeGreaterThan(0)
+    expect(predictionData.evaluation.all.b.allObservedCtr).toBeGreaterThan(0)
+    expect(predictionData.evaluation.bMissingReasons['semantic-disabled']).toBe(
+        predictionData.evaluation.all.b.missingCount,
+    )
 })

@@ -234,7 +234,7 @@ test('backup exports the durable prediction archive before the background servic
     assert.deepEqual(backup.predictionArchive, rows)
     assert.deepEqual(backup.predictionData.observations, [rows[0]])
     assert.equal(backup.predictionData.profileId, 'learner-current')
-    assert.equal(backup.predictionData.evaluation, null)
+    assert.equal(backup.predictionData.evaluation.all.b.invalidCount, 1)
     controller.dispose()
 })
 

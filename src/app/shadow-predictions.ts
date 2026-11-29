@@ -2,7 +2,6 @@ import {
     buildClickFeatures,
     predictClickProbability,
 } from '../scripts/click-model.js'
-import {evaluateClickProbabilities} from '../scripts/click-calibration.js'
 import {
     getEligibleClickObservations,
     normalizeClickObservation,
@@ -26,6 +25,11 @@ export type PredictionContext = {
     position?: number
     referenceTime?: number
     [key: string]: unknown
+}
+export type ClickForecast = {
+    predictions: Record<string, number | null>
+    versions: Record<string, unknown>
+    bMissingReason?: string | null
 }
 type TrainingWorker = Pick<
     Worker,
@@ -58,7 +62,9 @@ export function createShadowPredictions({
     }
     let cutoff = 0
     let trainedSignature = ''
+    let bTrainingStatus = 'training-not-started'
     const vectors = new Map<string, number[]>()
+    const failedVectors = new Set<string>()
     const inFlight = new Map<string, Promise<number[] | null>>()
     const pending = new Map<
         number,
@@ -88,22 +94,29 @@ export function createShadowPredictions({
         const current = epoch
         const task = (async () => {
             try {
-                const vector = await embed(key)
+                const vector = await Promise.resolve().then(() => embed(key))
+                if (disposed || current !== epoch) return null
                 if (
-                    disposed ||
-                    current !== epoch ||
                     !Array.isArray(vector) ||
                     vector.length !== 312 ||
                     !vector.every(Number.isFinite) ||
                     !vector.some((value) => value !== 0)
                 )
-                    return null
+                    throw new Error('Invalid embedding')
                 const copy = [...vector]
                 if (vectors.size >= 2000)
                     vectors.delete(vectors.keys().next().value!)
                 vectors.set(key, copy)
+                failedVectors.delete(key)
                 return copy
             } catch {
+                if (current === epoch) {
+                    if (failedVectors.size >= 2000)
+                        failedVectors.delete(
+                            failedVectors.values().next().value!,
+                        )
+                    failedVectors.add(key)
+                }
                 return null
             } finally {
                 if (current === epoch) inFlight.delete(key)
@@ -159,11 +172,15 @@ export function createShadowPredictions({
             .slice(-10000)
             .slice(-500)
         const positive = rows.filter((row) => row.outcome === 1).length
-        if (positive < 5 || rows.length - positive < 5) return
+        if (positive < 5 || rows.length - positive < 5) {
+            bTrainingStatus = 'training-insufficient-history'
+            return
+        }
         const signature = JSON.stringify(
             rows.map((row) => [row.observationId, row.outcome]),
         )
         if (signature === trainedSignature) return
+        bTrainingStatus = 'training-in-progress'
         const a1 = rows.map((row) => ({
             snapshot: row.snapshot,
             context: frozenContext(row.context, row.firstShownAt),
@@ -176,25 +193,43 @@ export function createShadowPredictions({
             if (embedding) b.push({...a1[index], embedding})
         }
         const result = await train({a1, b})
-        if (
-            disposed ||
-            current !== epoch ||
-            job !== preparation ||
-            !result ||
-            result.error
-        )
+        if (disposed || current !== epoch || job !== preparation) return
+        if (!result || result.error) {
+            bTrainingStatus = 'training-failed'
             return
+        }
         heads = {a1: result.a1 ?? null, b: result.b ?? null}
         cutoff = Math.max(...rows.map((row) => row.deadlineAt))
         trainedSignature = result.b ? signature : ''
+        if (!heads.b) bTrainingStatus = 'training-insufficient-embeddings'
     }
-    function predict(snapshot: PredictionSnapshot, context: PredictionContext) {
-        const vector = vectors.get(text(snapshot))
+    function bMissingReason(key: string, active: boolean) {
+        if (!active) return 'model-not-applicable'
+        if (!heads.b) return bTrainingStatus
+        if (!key) return 'empty-text'
+        if (inFlight.has(key)) return 'embedding-in-progress'
+        if (failedVectors.has(key)) return 'embedding-failed'
+        if (!vectors.has(key)) return 'embedding-cache-miss'
+        return 'prediction-failed'
+    }
+    function predict(
+        snapshot: PredictionSnapshot,
+        context: PredictionContext,
+    ): ClickForecast {
+        const key = text(snapshot)
+        const vector = vectors.get(key)
         const metadata = frozenContext(context)
         const active =
             !disposed &&
             Number.isFinite(context.referenceTime) &&
             context.referenceTime! >= cutoff
+        const b =
+            active && heads.b && vector
+                ? predictClickProbability(
+                      heads.b,
+                      buildClickFeatures(snapshot, metadata, vector),
+                  )
+                : null
         return {
             predictions: {
                 a1:
@@ -204,14 +239,9 @@ export function createShadowPredictions({
                               buildClickFeatures(snapshot, metadata),
                           )
                         : null,
-                b:
-                    active && heads.b && vector
-                        ? predictClickProbability(
-                              heads.b,
-                              buildClickFeatures(snapshot, metadata, vector),
-                          )
-                        : null,
+                b,
             },
+            bMissingReason: b === null ? bMissingReason(key, active) : null,
             versions: {
                 a1: heads.a1 ? `click-a1-v1@${cutoff}` : null,
                 b: heads.b ? `click-b-v1@${cutoff}` : null,
@@ -220,40 +250,22 @@ export function createShadowPredictions({
             },
         }
     }
-    function report(observations: unknown[], now: number) {
-        const metrics = (rows: unknown[], predictionKey: string) =>
-            evaluateClickProbabilities(rows, {predictionKey, now})
-        const common = observations.filter((raw) => {
-            const row = normalizeClickObservation(raw)
-            return (
-                typeof row?.predictions.a1 === 'number' &&
-                typeof row?.predictions.b === 'number'
-            )
-        })
-        return {
-            published: false,
-            all: {
-                a1: metrics(observations, 'a1'),
-                b: metrics(observations, 'b'),
-            },
-            common: {a1: metrics(common, 'a1'), b: metrics(common, 'b')},
-        }
-    }
     function reset() {
         epoch++
         preparation++
         stopWorker()
         vectors.clear()
+        failedVectors.clear()
         inFlight.clear()
         heads = {a1: null, b: null}
         trainedSignature = ''
+        bTrainingStatus = 'training-not-started'
         cutoff = 0
     }
     return {
         prepareItem,
         prepare,
         predict,
-        report,
         reset,
         dispose() {
             disposed = true

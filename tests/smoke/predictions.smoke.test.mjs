@@ -99,6 +99,14 @@ test('prediction coordinator freezes exposure and matures both outcomes without 
     const service = createPredictions({
         now: () => now,
         storageFactory: memory.factory,
+        forecast: (_snapshot, context) => ({
+            predictions: {a1: 0.2, b: null},
+            versions: {},
+            bMissingReason:
+                context.exposureSource === 'exposure'
+                    ? 'embedding-cache-miss'
+                    : 'embedding-in-progress',
+        }),
     })
     service.start('first')
     const shown = card()
@@ -112,6 +120,11 @@ test('prediction coordinator freezes exposure and matures both outcomes without 
     let data = await service.exportData()
     assert.equal(data.observations[0].snapshot.title, 'Original')
     assert.equal(data.observations[0].context.column, 'normal')
+    assert.equal(data.observations[0].context.exposureSource, 'exposure')
+    assert.equal(
+        data.observations[0].context.bMissingReason,
+        'embedding-cache-miss',
+    )
     assert.equal(data.observations[0].outcome, null)
     assert.equal(data.observations[0].predictions.legacy, null)
     now += CLICK_WINDOW_MS

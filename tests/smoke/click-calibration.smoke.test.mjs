@@ -7,6 +7,7 @@ import {
 } from '../../src/scripts/click-observations.js'
 import {
     evaluateClickProbabilities,
+    evaluateShadowPredictions,
     splitClickObservations,
 } from '../../src/scripts/click-calibration.js'
 
@@ -67,6 +68,61 @@ test('coverage reports missing predictions and overall CTR instead of silently s
     assert.equal(result.allObservedCtr, 0.5)
     assert.equal(result.observedCtr, 1)
     assert.equal(input[0].completedAt, null)
+})
+
+test('shadow report compares tracked exposures and counts missing B forecasts', () => {
+    const observation = (id, context, b, extra = {}) => ({
+        ...row(id, 0, 0, null),
+        context,
+        predictions: {a1: 0.3, b},
+        ...extra,
+    })
+    const report = evaluateShadowPredictions(
+        [
+            observation('tracked', {exposureSource: 'exposure'}, 0.4, {
+                clickAt: 0,
+            }),
+            observation('legacy', {column: 'folder'}, 0.2),
+            observation(
+                'first-click',
+                {exposureSource: 'click', column: 'folder'},
+                0.9,
+                {clickAt: 0},
+            ),
+            observation('first-dismiss', {exposureSource: 'dismiss'}, null),
+            observation('legacy-click', {}, 0.9, {clickAt: 0}),
+            observation('old-miss', {column: 'recommended'}, null),
+            observation(
+                'new-miss',
+                {
+                    exposureSource: 'exposure',
+                    bMissingReason: 'embedding-in-progress',
+                },
+                null,
+            ),
+            observation(
+                'pending',
+                {
+                    exposureSource: 'exposure',
+                    bMissingReason: 'embedding-cache-miss',
+                },
+                null,
+                {firstShownAt: 1, deadlineAt: DAY + 1},
+            ),
+        ],
+        DAY,
+    )
+    assert.equal(report.published, false)
+    assert.equal(report.excludedWithoutExposure, 3)
+    assert.equal(report.all.b.eligibleCount, 4)
+    assert.equal(report.all.b.missingCount, 2)
+    assert.equal(report.common.a1.count, 2)
+    assert.equal(report.common.b.count, 2)
+    assert.equal(report.common.b.positiveCount, 1)
+    assert.deepEqual(report.bMissingReasons, {
+        unknown: 1,
+        'embedding-in-progress': 1,
+    })
 })
 
 test('reliability bins are half open, retain empty groups and include probability one', () => {
