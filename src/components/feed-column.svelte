@@ -120,6 +120,12 @@
                       : 'Здесь пока нет публикаций.'}
             </div>
         {:else}
+            {#if column.learning}
+                <div class="columns__learning">
+                    Пока показываем свежее из ваших подписок. По мере чтения
+                    подборка станет точнее.
+                </div>
+            {/if}
             {#if errorsKey && errorsKey !== dismissedErrors}
                 <div class="columns__notice">
                     <div class="columns__notice-text">

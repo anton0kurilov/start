@@ -22,6 +22,7 @@ export interface Usefulness {
     label: string
     title: string
     percentage?: number | null
+    samples?: number
 }
 export interface Item {
     description?: string
@@ -44,6 +45,7 @@ export interface Column {
     key: string
     title: string
     recommended: boolean
+    learning?: boolean
     cards: Card[]
     hasFeeds: boolean
     errors: {id: string; name: string; message: string}[]

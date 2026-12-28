@@ -1,4 +1,9 @@
 import {readonly, writable} from 'svelte/store'
+import {
+    selectRecommendations,
+    type Selection,
+} from '../recommendations/selection.ts'
+import type {DomainState} from './sync-types'
 import {command} from './commands.ts'
 import type {Repository} from './repository.ts'
 import type {CloudService} from './cloud.ts'
@@ -68,15 +73,13 @@ export function createAppController({
     }
     let shadowPreparing = false
     let lastSemanticProgress = 0
+    let selection: Selection | undefined
     let view = snapshot()
     const store = writable(view)
 
     function snapshot(): AppViewState {
-        const state = api.getState() as unknown as {
-            folders: Folder[]
-            settings: Settings
-            lastUpdated: string | null
-        }
+        const state = api.getState() as unknown as DomainState
+        const timestamp = now()
         const folders = state.folders.map((f: Folder) => ({
             ...f,
             feeds: f.feeds.map((feed) => ({...feed})),
@@ -115,32 +118,23 @@ export function createAppController({
                 })),
         }))
         if (state.settings.showRecommendedColumn && folders.length) {
-            const recommendations = folderItems
-                .flat()
-                .map((item) => ({
-                    item,
-                    usefulness: api.getFeedItemUsefulness(item, {
-                        includeClickBoost: false,
-                    }),
-                }))
-                .filter((entry) => entry.usefulness.tone === 'high')
-                .sort(
-                    (a, b) =>
-                        (b.item.date?.getTime() || 0) -
-                            (a.item.date?.getTime() || 0) ||
-                        (b.usefulness.score || 0) - (a.usefulness.score || 0),
-                )
+            selection = selectRecommendations(
+                selection,
+                folderItems.flat(),
+                state,
+                api,
+                timestamp,
+            )
             columns.unshift({
                 key: 'recommended',
                 title: 'Рекомендуемое',
                 recommended: true,
                 hasFeeds: folders.some((folder) => folder.feeds.length),
                 errors: [],
-                cards: recommendations
-                    .slice(0, MAX_ITEMS_PER_FOLDER)
-                    .map((entry) => card(entry.item)),
+                learning: selection.result.learning,
+                cards: selection.result.items.map(card),
             })
-        }
+        } else selection = undefined
         return {
             persistenceError,
             sync: syncState,
@@ -155,7 +149,7 @@ export function createAppController({
             lastUpdated: state.lastUpdated,
             refreshing,
             refreshError,
-            now: now(),
+            now: timestamp,
         }
     }
     function publish() {
@@ -341,6 +335,7 @@ export function createAppController({
                             'Не удалось сохранить время обновления на устройстве.'
                     }
                 }
+                selection = undefined
                 refreshing = false
                 refreshPromise = null
                 void prepareShadowItems()

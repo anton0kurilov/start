@@ -700,3 +700,100 @@ test('reorder failure rolls back the visible order and announces the error', asy
             ),
     ).toEqual(['folder-0', 'folder-1', 'folder-2'])
 })
+
+test('cold recommendations group duplicates and preserve reading order until refresh', async ({
+    page,
+}) => {
+    const state = initialState(2)
+    state.settings.showRecommendedColumn = true
+    state.settings.blockedTitlePhrases = ['Очень длинный']
+    await preparePage(page, {state})
+    await page.goto('/')
+    const picks = page.locator('[data-column-key="recommended"]')
+    const cards = picks.locator('.feed__item')
+    const original = page.locator(
+        '[data-column-key="folder:folder-0"] .feed__item',
+    )
+    const key = (id: number) => 'https://articles.example/' + id
+    await expect(cards).toHaveCount(39)
+    await expect(picks.getByText(/Пока показываем/)).toBeVisible()
+    await expect(original).toHaveCount(39)
+    await expect(original.nth(1)).toHaveAttribute('data-item-key', key(1))
+    await expect(cards.first()).toHaveAttribute('data-item-key', key(0))
+    await expect(cards.first().locator('.feed__item-source')).toHaveText(
+        'Избранный источник',
+    )
+    await expect(cards.last()).toHaveAttribute('data-item-key', key(1))
+    await expect(picks.locator('[data-item-key="' + key(2) + '"]')).toHaveCount(
+        0,
+    )
+    await page.screenshot({
+        path: 'output/playwright/recommendations.png',
+        animations: 'disabled',
+    })
+    const popup = page.waitForEvent('popup')
+    await cards.first().locator('a').click()
+    await (await popup).close()
+    await expect(cards.first()).toHaveClass(/--visited/)
+    await expect(cards.first()).toHaveAttribute('data-item-key', key(0))
+    await page.locator('[data-action="refresh"]').click()
+    await expect(cards.first()).toHaveAttribute('data-item-key', key(3))
+    await cards.first().getByRole('button').click()
+    await expect(cards).toHaveCount(38)
+    await expect(picks.locator('[data-item-key="' + key(3) + '"]')).toHaveCount(
+        0,
+    )
+    await expect(original.nth(2)).toHaveClass(/--dismissed/)
+    await expect(original.first()).toHaveAttribute('data-item-key', key(0))
+})
+
+test('mobile recommendations mix sources and retain the original link of a grouped story', async ({
+    page,
+}) => {
+    await page.setViewportSize({width: 320, height: 568})
+    const state = initialState(2)
+    state.settings.showRecommendedColumn = true
+    await preparePage(page, {state})
+    const shared = 'https://example.org/story'
+    await page.route('https://cors.kurilov.workers.dev/**', (route) => {
+        const feed = new URL(route.request().url()).searchParams.get('url')
+        const favorite = feed === state.folders[0].feeds[0].url
+        const titles = favorite
+            ? [
+                  'Как изменился дизайн карт',
+                  'Шрифты в мобильных приложениях',
+                  'Работа с цветом',
+              ]
+            : ['Новый дизайн карт', 'Обзор электронных книг']
+        const body = titles
+            .map((title, i) => {
+                const link = i
+                    ? `https://example.org/${favorite ? 'design' : 'tech'}${i}`
+                    : shared + (favorite ? '?utm_medium=rss' : '')
+                return `<item><title>${title}</title><link>${link}</link></item>`
+            })
+            .join('')
+        return route.fulfill({
+            contentType: 'application/xml',
+            body: `<rss><channel>${body}</channel></rss>`,
+        })
+    })
+    await page.goto('/')
+    const picks = page.locator('[data-column-key="recommended"]')
+    const cards = picks.locator('.feed__item')
+    await expect(cards).toHaveCount(4)
+    await expect(
+        picks.locator(`a[href="${shared}?utm_medium=rss"]`),
+    ).toHaveCount(1)
+    await expect(cards.nth(2).locator('.feed__item-source')).toHaveText(
+        'Источник 1',
+    )
+    await expect(picks.locator('.columns__learning')).toBeInViewport()
+    expect(await picks.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+        true,
+    )
+    await page.screenshot({
+        path: 'output/playwright/recommendations-mobile.png',
+        animations: 'disabled',
+    })
+})

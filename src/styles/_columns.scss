@@ -208,6 +208,13 @@
         }
     }
 
+    &__learning {
+        margin: 0 var(--padding);
+        font-size: var(--fontSizeSm);
+        line-height: var(--lineHeightRelaxed);
+        color: var(--colorMuted);
+    }
+
     &__notice {
         margin: 0 var(--padding);
         border: var(--borderWidth) solid var(--colorSignalLowBorder);

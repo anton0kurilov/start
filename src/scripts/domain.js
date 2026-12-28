@@ -670,6 +670,7 @@ export function getFeedItemUsefulness(item, {includeClickBoost = true} = {}) {
         tone,
         score,
         percentage,
+        samples: displayTotalSamples,
         label: hasPublishedCalibration ? `${percentage}%` : `~${percentage}%`,
         title: hasPublishedCalibration
             ? `Вероятность клика: ${percentage}%. Средний уровень: ${baselinePercentage}%. На основе ${displayTotalSamples} размеченных публикаций`
