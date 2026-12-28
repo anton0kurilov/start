@@ -164,6 +164,15 @@ export function finalizeClickObservations(observations, now) {
     return changed ? next : rows
 }
 
+// Direct actions can create a row before the dwell threshold. Preserve
+// those facts for export without biasing training or evaluation towards clicks.
+export function hasRecordedExposure({context}) {
+    if (context.exposureSource !== undefined)
+        return context.exposureSource === 'exposure'
+    // Older captures set column only for the visibility tracker.
+    return context.column === 'folder' || context.column === 'recommended'
+}
+
 export function getEligibleClickObservations(observations, now) {
     if (timestamp(now) === null) return []
     return finalizeClickObservations(observations, now).filter(

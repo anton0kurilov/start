@@ -1,3 +1,4 @@
+import {saveModel} from '../learning/cache.ts'
 import {STORAGE_KEY, MODEL_STATE_SCHEMA_VERSION} from '../scripts/constants.js'
 import {decodeStoredState} from '../scripts/storage.js'
 import {
@@ -104,5 +105,5 @@ export async function migrateLegacy(
         legacyEntities(state, observations, profile),
         {raw, predictions: legacy, migratedAt: new Date().toISOString()},
     )
-    await database.setMetadata('model-cache:guest', state.modelState)
+    await saveModel(database, profile, state.modelState)
 }

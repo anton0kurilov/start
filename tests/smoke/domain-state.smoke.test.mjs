@@ -1024,7 +1024,7 @@ test('getFeedItemUsefulness keeps using the last published calibration', async (
     assert.equal(usefulness.tone, 'high')
     assert.equal(usefulness.label, '59%')
     assert.equal(usefulness.percentage, 59)
-    assert.match(usefulness.title, /Вероятность клика: 59%/)
+    assert.match(usefulness.title, /Оценка интереса — 59%/)
 })
 
 test('getFeedItemUsefulness falls back to approximate percentages for large datasets', async () => {
@@ -1071,7 +1071,7 @@ test('getFeedItemUsefulness falls back to approximate percentages for large data
     assert.equal(usefulness.tone, 'high')
     assert.equal(usefulness.label, '~59%')
     assert.equal(usefulness.percentage, 59)
-    assert.match(usefulness.title, /Ориентировочная вероятность клика: ~59%/)
+    assert.match(usefulness.title, /Предварительная оценка интереса — около 59%/)
 })
 
 test('getFeedItemUsefulness keeps learning mode for collapsed calibration', async () => {
@@ -1166,7 +1166,7 @@ test('getFeedItemUsefulness colors against calibrated baseline first', async () 
 
     assert.equal(usefulness.tone, 'medium')
     assert.equal(usefulness.label, '43%')
-    assert.match(usefulness.title, /Средний уровень: 38%/)
+    assert.match(usefulness.title, /средний уровень — 38%/)
 })
 
 test('getFeedItemUsefulness maps clearly weak item to low tone', async () => {
@@ -1205,7 +1205,7 @@ test('getFeedItemUsefulness maps average baseline item to medium tone', async ()
     assert.equal(usefulness.tone, 'medium')
     assert.equal(usefulness.label, '10%')
     assert.equal(usefulness.percentage, 10)
-    assert.match(usefulness.title, /Средний уровень: 10%/)
+    assert.match(usefulness.title, /средний уровень — 10%/)
 })
 
 test('getFeedItemUsefulness maps strong lift over baseline to high tone', async () => {
@@ -1636,4 +1636,36 @@ test('unchanged long feeds and failures preserve the last discovery across cache
     } finally {
         globalThis.fetch = original
     }
+})
+
+test('interest scores are reused until the article, age bucket or model changes', async () => {
+    const {domain} = await loadFreshDomainModule()
+    const state = domain.getState().modelState
+    state.publishedModelArtifacts = {
+        totalLabeledSamples: 42,
+        bias: 0.35,
+        weights: {},
+    }
+    state.publishedCalibrationArtifacts = {
+        ready: true,
+        slope: 1,
+        intercept: 0,
+        metrics: {ece: 0.04},
+    }
+    const now = Date.parse('2026-12-28T12:00:00Z')
+    const item = {
+        title: 'Дизайн',
+        link: 'https://example.org/design',
+        date: new Date(now),
+    }
+    const score = (time) => domain.getFeedItemUsefulness(item, {now: time})
+    const first = score(now)
+    assert.equal(score(now + 1000), first)
+    const older = score(now + 6 * 3600000)
+    assert.notEqual(older, first)
+    item.title = 'Новости дизайна'
+    const edited = score(now + 6 * 3600000)
+    assert.notEqual(edited, older)
+    state.publishedModelArtifacts = {...state.publishedModelArtifacts, bias: -1}
+    assert.notEqual(score(now + 6 * 3600000).score, edited.score)
 })

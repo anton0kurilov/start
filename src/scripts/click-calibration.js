@@ -1,6 +1,7 @@
 import {
     CLICK_WINDOW_MS,
     getEligibleClickObservations,
+    hasRecordedExposure,
     normalizeClickObservation,
 } from './click-observations.js'
 
@@ -29,12 +30,7 @@ export function evaluateClickProbabilities(
 export function evaluateShadowPredictions(observations, now) {
     requireTime(now)
     const {eligible, invalidCount} = eligibleRows(observations, now)
-    const shown = eligible.filter(({context}) => {
-        if (context.exposureSource !== undefined)
-            return context.exposureSource === 'exposure'
-        // Older captures set column only for the visibility tracker.
-        return context.column === 'folder' || context.column === 'recommended'
-    })
+    const shown = eligible.filter(hasRecordedExposure)
     const common = []
     const bMissingReasons = new Map()
     for (const row of shown) {

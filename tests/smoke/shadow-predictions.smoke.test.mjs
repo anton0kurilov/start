@@ -22,7 +22,7 @@ function cohort() {
             snapshot: {
                 title: i % 2 ? 'Практический разбор' : 'Рекламный анонс',
             },
-            context: {},
+            context: {exposureSource: 'exposure'},
             predictions: {},
         })
         if (i % 2)
@@ -132,5 +132,23 @@ test('immature positives cannot create a trained shadow head', async () => {
     })
     await model.prepare(cohort(), 10000)
     assert.equal(workers, 0)
+    model.dispose()
+})
+
+test('direct actions without a qualified impression stay out of shadow training', async () => {
+    const rows = cohort().map((row) => ({
+        ...row,
+        context: {exposureSource: row.outcome ? 'click' : 'dismiss'},
+    }))
+    let embeddings = 0
+    const model = createShadowPredictions({
+        embed: async () => {
+            embeddings++
+            return []
+        },
+        createWorker: worker,
+    })
+    await model.prepare(rows, CLICK_WINDOW_MS + 20000)
+    assert.equal(embeddings, 0)
     model.dispose()
 })

@@ -1,3 +1,5 @@
+import {MODEL_VERSION} from '../scripts/constants.js'
+import {captureSignal} from '../learning/signals.ts'
 import {
     createClickObservation,
     recordObservationClick,
@@ -171,22 +173,12 @@ export function createPredictions({
         context: Record<string, unknown> = {},
     ) {
         if (disposed) return
-        const recordedAt = now()
-        const snapshot = {
-            title: card.title,
-            description: card.description || '',
-            link: card.link,
-            source: card.source,
-            feedId: card.feedId,
-            publishedAt: card.date?.toISOString() || null,
-        }
-        const itemKey = card.itemKey
-        const frozenContext = structuredClone({
-            ...context,
-            referenceTime: recordedAt,
-            firstShownAt: recordedAt,
-            exposureSource: kind,
-        })
+        const {
+            recordedAt,
+            snapshot,
+            itemKey,
+            context: frozenContext,
+        } = captureSignal(kind, card, context, now())
         const frozenForecast = structuredClone(
             forecast(snapshot, frozenContext),
         )
@@ -211,7 +203,11 @@ export function createPredictions({
                     },
                     // Legacy scores are not calibrated CTR predictions.
                     predictions: {legacy: null, ...frozenForecast.predictions},
-                    versions: {legacy: 2, ...frozenForecast.versions},
+                    versions: {
+                        legacy: 2,
+                        interest: MODEL_VERSION,
+                        ...frozenForecast.versions,
+                    },
                 })
                 const row = previous || exposure
                 if (!row) throw new Error('Invalid click observation')

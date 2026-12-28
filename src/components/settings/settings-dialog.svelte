@@ -355,6 +355,15 @@
                                     )}
                             />
                         </div>
+                        {#if view.trainingFailed}
+                            <p class="settings__form-error" role="status">
+                                Не удалось обновить модель рекомендаций. История
+                                сохранена.
+                            </p>
+                            <Button onclick={() => controller.retryLearning()}
+                                >Повторить обучение</Button
+                            >
+                        {/if}
                         {#if view.predictionHistory === 'error'}
                             <p class="settings__form-error" role="status">
                                 История прогнозов не сохраняется. Проверьте

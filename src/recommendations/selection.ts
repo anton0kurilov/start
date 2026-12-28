@@ -14,6 +14,7 @@ export interface Selection {
     preferences: ReadonlyMap<string, Reaction>
     inputs: Candidate[]
     generation?: string
+    model?: object
     result: ReturnType<typeof rankRecommendations>
 }
 
@@ -48,6 +49,7 @@ export function selectRecommendations(
             ([key, value]) => previous.preferences.get(key) === value,
         ) &&
         previous.generation === state.predictionGeneration &&
+        previous.model === state.modelState?.modelArtifacts &&
         previous.inputs.length === items.length &&
         previous.inputs.every((input, i) => {
             const feed = feeds.get(input.item.feedId)
@@ -65,6 +67,7 @@ export function selectRecommendations(
         const feed = feeds.get(item.feedId)
         const prediction: Usefulness = api.getFeedItemUsefulness(item, {
             includeClickBoost: false,
+            now,
         })
         const key = itemKey(item)
         return {
@@ -83,6 +86,7 @@ export function selectRecommendations(
         inputs,
         preferences,
         generation: state.predictionGeneration,
+        model: state.modelState?.modelArtifacts,
         result: rankRecommendations(
             inputs,
             now,

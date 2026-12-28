@@ -8,6 +8,7 @@ import {
     MODEL_MAX_APPROXIMATE_ECE,
     MODEL_EXPLICIT_NEGATIVE_WEIGHT,
     MODEL_IMPRESSION_NEGATIVE_DELAY_MS,
+    MODEL_LIKE_WEIGHT,
     MODEL_MAX_ACCEPTABLE_ECE,
     MODEL_MAX_ABS_WEIGHT,
     MODEL_MAX_FEATURE_CONTRIBUTION,
@@ -206,17 +207,28 @@ export function predictModelProbability(modelState, itemMeta, now = Date.now()) 
     }
 }
 
-export function hasPendingWeakNegativeTransitions(modelState, now = Date.now()) {
-    const groupedItems = groupEventsByItemKey(modelState?.interactionLog)
+export function nextWeakNegativeAt(interactionLog, after) {
+    let earliest = Infinity
+    for (const entry of groupEventsByItemKey(interactionLog)) {
+        if (
+            entry.preference ||
+            entry.dismissAt ||
+            entry.clickAt ||
+            !entry.lastImpressionAt
+        )
+            continue
+        const due = entry.lastImpressionAt + MODEL_IMPRESSION_NEGATIVE_DELAY_MS
+        if (due > after) earliest = Math.min(earliest, due)
+    }
+    return earliest
+}
+
+export function hasPendingWeakNegativeTransitions(
+    modelState,
+    now = Date.now(),
+) {
     const trainedAt = normalizeTimestamp(modelState?.modelArtifacts?.trainedAt)
-    return groupedItems.some((entry) => {
-        if (entry.preference || entry.dismissAt || entry.clickAt || !entry.lastImpressionAt) {
-            return false
-        }
-        const weakNegativeAt =
-            entry.lastImpressionAt + MODEL_IMPRESSION_NEGATIVE_DELAY_MS
-        return weakNegativeAt <= now && (!trainedAt || weakNegativeAt > trainedAt)
-    })
+    return nextWeakNegativeAt(modelState?.interactionLog, trainedAt || 0) <= now
 }
 
 export function isCalibrationReadyForDisplay(
@@ -302,6 +314,11 @@ function buildLabeledSamples(interactionLog, now) {
             labelKind = 'explicit_negative'
             labelAt = entry.dismissAt
             baseWeight = MODEL_EXPLICIT_NEGATIVE_WEIGHT
+        } else if (entry.likeAt) {
+            label = 1
+            labelKind = 'positive'
+            labelAt = entry.likeAt
+            baseWeight = MODEL_LIKE_WEIGHT
         } else if (entry.clickAt) {
             label = 1
             labelKind = 'positive'
@@ -652,6 +669,7 @@ function groupEventsByItemKey(interactionLog) {
             // Targeted preferences affect ranking directly. Do not infer a
             // missed click from an item the reader deliberately set aside.
             current.preference = true
+            if (event.type === 'like') current.likeAt = event.recordedAt
         }
 
         aggregate.set(event.itemKey, current)
@@ -819,7 +837,7 @@ function extractPathTokens(link) {
     }
 }
 
-function resolveAgeBucket(publishedAt, referenceTime) {
+export function resolveAgeBucket(publishedAt, referenceTime) {
     const publishedTimestamp = normalizeTimestamp(publishedAt)
     const referenceTimestamp = normalizeTimestamp(referenceTime) || Date.now()
     if (!publishedTimestamp) {

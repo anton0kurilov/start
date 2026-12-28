@@ -15,8 +15,9 @@ import {
     isCalibrationReadyForDisplay,
     predictModelProbability,
     rebuildModelState,
+    resolveAgeBucket,
 } from './model-state.js'
-import {loadState, saveState, clearState} from './storage.js'
+import {loadState, saveState, clearState, usesRepository} from './storage.js'
 import {
     createId,
     decodeHtmlEntities,
@@ -39,7 +40,7 @@ const USEFULNESS_MEDIUM_THRESHOLD = 0.42
 const USEFULNESS_DEFAULT_BASELINE = 0.12
 const USEFULNESS_MIN_BASELINE = 0.04
 const USEFULNESS_MAX_BASELINE = 0.4
-// Zones use lift over the user's baseline CTR, not absolute click probability.
+// Compare inferred interest with the reader's weighted baseline.
 const USEFULNESS_LOG_ODDS_SCALE = 1.1
 const CLICKED_ITEM_USEFULNESS_SCORE = 0.91
 let lastModelSyncCheckAt = 0
@@ -80,8 +81,7 @@ export function hydrateState(next) {
     }
     for (const id of previousFeeds.keys()) feedItems.delete(id)
     const changedHistory =
-        JSON.stringify(state.modelState.interactionLog) !==
-        JSON.stringify(next.modelState.interactionLog)
+        state.modelState.interactionLog !== next.modelState.interactionLog
     const modelState = sameGeneration
         ? {...state.modelState, interactionLog: next.modelState.interactionLog}
         : next.modelState
@@ -350,7 +350,7 @@ export function importState(rawState) {
     if (!normalized) {
         return {ok: false, error: 'invalid'}
     }
-    rebuildModelState(normalized.modelState, Date.now())
+    if (!usesRepository()) rebuildModelState(normalized.modelState, Date.now())
     if (!saveState(normalized)) {
         return {ok: false, error: 'storage'}
     }
@@ -588,7 +588,7 @@ export function setFeedItemReaction(itemMeta, type) {
             snapshot: buildModelItemSnapshot(itemMeta),
         })
     }
-    rebuildModelState(modelState, Date.now())
+    if (!usesRepository()) rebuildModelState(modelState, Date.now())
     const next = {...state, modelState}
     if (!saveState(next)) return false
     state = next
@@ -630,7 +630,11 @@ export function registerFeedItemDismiss(itemMeta) {
     return true
 }
 
-export function getFeedItemUsefulness(item, {includeClickBoost = true} = {}) {
+const scores = new WeakMap()
+export function getFeedItemUsefulness(
+    item,
+    {includeClickBoost = true, now = Date.now()} = {},
+) {
     if (isKnownDismissedItem(item)) {
         return createDismissedUsefulness()
     }
@@ -671,12 +675,26 @@ export function getFeedItemUsefulness(item, {includeClickBoost = true} = {}) {
     const displayCalibrationArtifacts = hasPublishedCalibration
         ? publishedCalibrationArtifacts
         : latestCalibrationArtifacts
+    const bucket = resolveAgeBucket(item?.date || item?.publishedAt, now)
+    const cached = scores.get(item)
+    if (
+        cached &&
+        cached.model === displayModelArtifacts &&
+        cached.calibration === displayCalibrationArtifacts &&
+        cached.bucket === bucket &&
+        cached.title === item.title &&
+        cached.source === item.source &&
+        cached.feedId === item.feedId &&
+        cached.link === item.link
+    )
+        return cached.value
     const prediction = predictModelProbability(
         {
             modelArtifacts: displayModelArtifacts,
             calibrationArtifacts: displayCalibrationArtifacts,
         },
         item,
+        now,
     )
     if (!Number.isFinite(prediction?.probability)) {
         return createLearningUsefulness(latestTotalSamples)
@@ -701,7 +719,7 @@ export function getFeedItemUsefulness(item, {includeClickBoost = true} = {}) {
         tone = 'medium'
     }
 
-    return {
+    const value = {
         tone,
         score,
         percentage,
@@ -709,9 +727,21 @@ export function getFeedItemUsefulness(item, {includeClickBoost = true} = {}) {
         titleTerm: prediction.titleTerm,
         label: hasPublishedCalibration ? `${percentage}%` : `~${percentage}%`,
         title: hasPublishedCalibration
-            ? `Вероятность клика: ${percentage}%. Средний уровень: ${baselinePercentage}%. На основе ${displayTotalSamples} размеченных публикаций`
-            : `Ориентировочная вероятность клика: ~${percentage}%. Средний уровень: ${baselinePercentage}%. Калибровка ещё нестабильна (${displayTotalSamples} размеченных публикаций)`,
+            ? `Оценка интереса — ${percentage}%. Ваш средний уровень — ${baselinePercentage}%. Учтено публикаций — ${displayTotalSamples}.`
+            : `Предварительная оценка интереса — около ${percentage}%. Ваш средний уровень — ${baselinePercentage}%. Учтено публикаций — ${displayTotalSamples}.`,
     }
+    if (item && typeof item === 'object')
+        scores.set(item, {
+            model: displayModelArtifacts,
+            calibration: displayCalibrationArtifacts,
+            bucket,
+            title: item.title,
+            source: item.source,
+            feedId: item.feedId,
+            link: item.link,
+            value: Object.freeze(value),
+        })
+    return value
 }
 
 export function getFeedError(feedId) {
@@ -1211,7 +1241,19 @@ function refreshModelInteractionIndexes() {
     })
 }
 
+// The IndexedDB app trains in a worker. Only the standalone localStorage
+// adapter still needs the synchronous implementation.
+export function applyTraining(generation, artifacts) {
+    if (generation !== state.predictionGeneration) return false
+    state.modelState = {
+        ...artifacts,
+        interactionLog: state.modelState.interactionLog,
+    }
+    return true
+}
+
 function synchronizeModelState(force = false) {
+    if (usesRepository()) return false
     state.modelState = stateNormalizers.normalizeModelState(state.modelState)
     rebuildModelState(state.modelState, Date.now())
     lastModelSyncCheckAt = Date.now()
@@ -1219,6 +1261,7 @@ function synchronizeModelState(force = false) {
 }
 
 function synchronizeModelStateIfNeeded(force = false) {
+    if (usesRepository()) return false
     const now = Date.now()
     if (!force && now - lastModelSyncCheckAt < MODEL_SYNC_INTERVAL_MS) {
         return false

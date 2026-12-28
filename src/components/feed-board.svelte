@@ -15,9 +15,8 @@
         controller: AppController
         oncreatecolumn: () => void
     } = $props()
-    const impressions = createImpressionTracker(
-        (card) => controller.impression(card),
-        (card, context) => controller.exposure(card, context),
+    const impressions = createImpressionTracker((card, context) =>
+        controller.impression(card, context),
     )
     setContext('impressions', impressions)
     onDestroy(() => impressions.dispose())

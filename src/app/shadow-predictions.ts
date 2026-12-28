@@ -4,6 +4,7 @@ import {
 } from '../scripts/click-model.js'
 import {
     getEligibleClickObservations,
+    hasRecordedExposure,
     normalizeClickObservation,
 } from '../scripts/click-observations.js'
 import type {
@@ -167,6 +168,7 @@ export function createShadowPredictions({
             return [row]
         })
         const rows = getEligibleClickObservations(valid, now)
+            .filter(hasRecordedExposure)
             .filter((row) => row.firstShownAt >= now - 90 * DAY)
             .sort((a, b) => a.firstShownAt - b.firstShownAt)
             .slice(-10000)

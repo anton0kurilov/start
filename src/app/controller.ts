@@ -1,3 +1,6 @@
+import {captureSignal} from '../learning/signals.ts'
+import {createLearning} from '../learning/coordinator.ts'
+import {saveModel} from '../learning/cache.ts'
 import {createFeedRefresh} from '../feeds/refresh.ts'
 import {readonly, writable} from 'svelte/store'
 import {
@@ -15,7 +18,12 @@ import {repositoryPredictionStorage} from './repository-predictions.ts'
 import {itemKey} from './item-identity.ts'
 export {itemKey} from './item-identity.ts'
 import * as domain from '../scripts/domain.js'
-import {MAX_ITEMS_PER_FOLDER} from '../scripts/constants.js'
+import {
+    MAX_ITEMS_PER_FOLDER,
+    MAX_MODEL_EVENTS,
+    MODEL_VERSION,
+    MODEL_MIN_SAMPLES_FOR_PERCENT,
+} from '../scripts/constants.js'
 import {normalizeHttpUrl, normalizeUrl} from '../scripts/utils.js'
 import {createPredictions, type PredictionHistoryStatus} from './predictions.ts'
 import {createSemantics, SEMANTIC_DOWNLOAD_BYTES} from './semantics.ts'
@@ -72,6 +80,30 @@ export function createAppController({
     }
     let shadowPreparing = false
     let lastSemanticProgress = 0
+    let trainingFailed = false
+    const learning =
+        repository &&
+        createLearning({
+            now,
+            state: () => api.getState() as unknown as DomainState,
+            publish({generation, artifacts}) {
+                if (disposed || !api.applyTraining(generation, artifacts))
+                    return
+                trainingFailed = false
+                publish()
+                // The cache is disposable. The repository already owns the source events.
+                void saveModel(
+                    repository.database,
+                    repository.profile,
+                    artifacts,
+                ).catch(() => {})
+            },
+            failed() {
+                trainingFailed = true
+                publish()
+            },
+        })
+    const shown = new Set<string>()
     const visibleFolders = new Set<string>()
     let selection: Selection | undefined
     let session: RecommendationSession | undefined
@@ -118,7 +150,7 @@ export function createAppController({
             visited: api.isItemVisited(itemKey(item)),
             dismissed: api.isItemDismissed(itemKey(item)),
             favorite: favorites.has(item.feedId),
-            usefulness: api.getFeedItemUsefulness(item),
+            usefulness: api.getFeedItemUsefulness(item, {now: timestamp}),
         })
         const folderItems = folders.map(
             (folder) => api.getFolderItems(folder) as Item[],
@@ -156,30 +188,38 @@ export function createAppController({
                 })),
         }))
         if (state.settings.showRecommendedColumn && folders.length) {
+            // Don't pin an untrained order while a mature profile is being
+            // restored for the first time. Cached models are usable immediately.
+            const warmingUp =
+                !!repository &&
+                !trainingFailed &&
+                !state.modelState.modelArtifacts?.trainedAt &&
+                !state.modelState.publishedModelArtifacts
+                    ?.totalLabeledSamples &&
+                state.modelState.interactionLog.length >=
+                    MODEL_MIN_SAMPLES_FOR_PERCENT
             selection = selectRecommendations(
                 selection,
-                folderItems.flat(),
+                warmingUp ? [] : folderItems.flat(),
                 state,
                 api,
                 timestamp,
                 reactions,
             )
-            // On a cold start, build the first selection from all sources.
-            // A restored selection is immediately readable during revalidation.
             if (!session || session.displayed.items.length || !feeds.busy)
                 session = readingSession(session, selection, state)
-            const {reasons, items, learning} = session.displayed
+            const {reasons, items, learning: learningNotice} = session.displayed
             columns.unshift({
                 key: 'recommended',
                 title: 'Рекомендуемое',
-                loading: feeds.busy,
+                loading: feeds.busy || warmingUp,
                 recommended: true,
                 newRecommendations: session.pending.filter(
                     (item) => !api.isItemVisited(itemKey(item)),
                 ).length,
                 hasFeeds: folders.some((folder) => folder.feeds.length),
                 errors: [],
-                learning,
+                learning: learningNotice,
                 cards: items
                     .filter((item) => !api.isItemDismissed(itemKey(item)))
                     .map((item) => ({
@@ -194,6 +234,7 @@ export function createAppController({
             persistenceError,
             sync: syncState,
             predictionHistory,
+            trainingFailed,
             semantics: {...semanticState},
             folders,
             settings: {
@@ -268,21 +309,11 @@ export function createAppController({
         card: Card,
         context: Record<string, unknown> = {},
     ) {
-        const recordedAt = now()
-        const snapshot = {
-            title: card.title.trim().slice(0, 512),
-            description: (card.description || '').trim().slice(0, 2000),
-            source: card.source.trim().slice(0, 512),
-            feedId: card.feedId,
-            link: card.link,
-            publishedAt: card.date?.toISOString() || null,
-        }
-        const frozen = {
-            ...context,
-            referenceTime: recordedAt,
-            firstShownAt: recordedAt,
-            exposureSource: kind,
-        }
+        const {
+            recordedAt,
+            snapshot,
+            context: frozen,
+        } = captureSignal(kind, card, context, now())
         const {predictions, versions, bMissingReason} = forecast(
             snapshot,
             frozen,
@@ -294,7 +325,7 @@ export function createAppController({
             snapshot,
             context: {...frozen, ...(bMissingReason ? {bMissingReason} : {})},
             predictions: {legacy: null, ...predictions},
-            versions: {legacy: 2, ...versions},
+            versions: {legacy: 2, interest: MODEL_VERSION, ...versions},
             profileId: repository?.profile.learnerId,
             deviceId: repository?.profile.deviceId,
             generation: repository?.profile.generation,
@@ -308,8 +339,13 @@ export function createAppController({
     const unsubscribeRepository = repository?.subscribe(() => {
         const next = repository.state
         const replaced = view.feedbackGeneration !== next.predictionGeneration
-        if (replaced) cancelRequests()
+        if (replaced) {
+            cancelRequests()
+            trainingFailed = false
+            shadow?.reset()
+        }
         api.hydrateState(next)
+        learning?.prepare()
         feeds.reconcile(view.folders, replaced)
         publish()
         schedule()
@@ -366,6 +402,7 @@ export function createAppController({
         requests = new AbortController()
         generation += 1
         feeds.cancel()
+        shown.clear()
         session = selection = undefined
     }
     function refresh() {
@@ -494,6 +531,7 @@ export function createAppController({
             },
         })
         restartPredictions()
+        learning?.prepare()
         if (api.getState().settings.semanticEnabled)
             void semantics
                 .isCached()
@@ -507,6 +545,7 @@ export function createAppController({
         host.addEventListener('offline', offline)
         host.document.addEventListener('visibilitychange', wakeup)
         clock = setInterval(() => {
+            learning?.prepare()
             predictions?.tick()
             void refreshShadow()
             if (api.prepareView()) publish()
@@ -522,6 +561,11 @@ export function createAppController({
         start,
         refresh,
         retryFeeds: feeds.retry,
+        retryLearning() {
+            trainingFailed = false
+            learning?.retry()
+            publish()
+        },
         columnVisibility(key: string, visible: boolean) {
             const id = key.slice('folder:'.length)
             if (visible) visibleFolders.add(id)
@@ -833,28 +877,45 @@ export function createAppController({
                 return true
             }, false)
         },
-        impression(card: Card) {
-            if (disposed) return
-            if (repository)
-                void change(() =>
-                    repository.dispatch(signal('impression', card)),
-                )
-            else api.registerFeedItemImpressions(card)
-        },
-        exposure(card: Card, context: Record<string, unknown> = {}) {
+        impression(card: Card, context: Record<string, unknown> = {}) {
+            const key = card.itemKey
             if (
                 disposed ||
-                (api.getState().clickedItemKeys as string[]).includes(
-                    card.itemKey,
-                ) ||
-                api.isItemDismissed(card.itemKey)
+                shown.has(key) ||
+                (api.getState().clickedItemKeys as string[]).includes(key) ||
+                api.isItemDismissed(key)
             )
                 return
-            if (repository)
-                void change(() =>
-                    repository.dispatch(signal('exposure', card, context)),
-                )
-            else predictions?.record('exposure', card, context)
+            shown.add(key)
+            if (shown.size > MAX_MODEL_EVENTS)
+                shown.delete(shown.values().next().value!)
+            if (!repository) {
+                api.registerFeedItemImpressions(card)
+                predictions?.record('exposure', card, context)
+                return
+            }
+            // Two projections of a single qualified view, committed atomically
+            // using the existing sync protocol, including for older profiles.
+            const exposure = signal('exposure', card, context)
+            const impression = command('item.signal', {
+                ...exposure.payload,
+                signal: 'impression',
+            })
+            const current = generation
+            void change(async () => {
+                try {
+                    await repository.dispatch(() =>
+                        current === generation &&
+                        repository.profile.generation ===
+                            exposure.payload.generation
+                            ? [impression, exposure]
+                            : [],
+                    )
+                } catch (error) {
+                    if (current === generation) shown.delete(key)
+                    throw error
+                }
+            })
         },
         enableSemantics,
         async disableSemantics() {
@@ -883,6 +944,7 @@ export function createAppController({
         },
         async exportBackup() {
             await repository?.flush()
+            await learning?.flush()
             const data = api.exportState()
             // The durable repository is authoritative, even when background
             // prediction maintenance failed or has not started yet.
@@ -1080,6 +1142,7 @@ export function createAppController({
             disposed = true
             unsubscribeCloud?.()
             unsubscribeRepository?.()
+            learning?.dispose()
             predictions?.dispose()
             shadow?.dispose()
             semantics?.dispose()

@@ -8,11 +8,14 @@ test('shared impression observer respects dwell, visibility and disposal', (t) =
     let created = 0
     let disconnected = false
     let dialogOpen = false
+    let visibility
     const observed = new Set()
     const previousObserver = globalThis.IntersectionObserver
     const previousDocument = globalThis.document
     globalThis.document = {
         hidden: false,
+        addEventListener: (_, fn) => (visibility = fn),
+        removeEventListener: () => (visibility = undefined),
         querySelector: () => dialogOpen,
     }
     globalThis.IntersectionObserver = class {
@@ -69,10 +72,22 @@ test('shared impression observer respects dwell, visibility and disposal', (t) =
     t.mock.timers.tick(1200)
     assert.equal(events.length, 1)
     globalThis.document.hidden = false
-    callback([entry(first, 1)])
-    tracker.dispose()
-    t.mock.timers.tick(1200)
+    visibility()
+    t.mock.timers.tick(800)
+    globalThis.document.hidden = true
+    visibility()
+    globalThis.document.hidden = false
+    visibility()
+    t.mock.timers.tick(800)
     assert.equal(events.length, 1)
+    callback([entry(first, 0.6)])
+    t.mock.timers.tick(400)
+    assert.equal(events.length, 2)
+    callback([entry(first, 0), entry(first, 1)])
+    tracker.dispose()
+    assert.equal(visibility, undefined)
+    t.mock.timers.tick(1200)
+    assert.equal(events.length, 2)
     assert.equal(disconnected, true)
     assert.equal(observed.size, 0)
 })

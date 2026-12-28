@@ -79,6 +79,7 @@ export interface AppViewState {
     persistenceError?: string
     reactions: ReadonlyMap<string, Reaction>
     feedbackGeneration?: string
+    trainingFailed?: boolean
     predictionHistory?: 'loading' | 'ready' | 'error'
     semantics?: {status: string; loaded: number; total: number}
     folders: Folder[]

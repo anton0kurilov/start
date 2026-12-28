@@ -167,7 +167,7 @@
                 {/if}
                 {#if card.usefulness.samples}
                     <details>
-                        <summary>Прогноз открытия</summary>{card.usefulness
+                        <summary>Оценка интереса</summary>{card.usefulness
                             .title}
                     </details>
                 {/if}

@@ -355,6 +355,10 @@ export function domainState(
     settings.blockedTitlePhrases = rows('phrase')
         .filter((r) => r.data.enabled)
         .map((r) => String(r.data.phrase))
+    const prior =
+        cached?.predictionGeneration === profile.generation
+            ? cached.modelState
+            : undefined
     const events = rows('event')
         .sort(
             (a, b) =>
@@ -387,8 +391,15 @@ export function domainState(
             .filter((r) => r.data.clicked)
             .map((r) => r.data.itemKey),
         modelState: {
-            ...(cached?.modelState || createDefaultModelState()),
-            interactionLog: events,
+            ...(prior || createDefaultModelState()),
+            // Preserve history identity across read, settings and RSS updates.
+            interactionLog:
+                prior?.interactionLog?.length === events.length &&
+                events.every(
+                    (event, index) => event === prior.interactionLog[index],
+                )
+                    ? prior.interactionLog
+                    : events,
         },
         predictionGeneration: profile.generation,
         lastUpdated: profile.lastUpdated || null,

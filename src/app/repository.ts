@@ -1,3 +1,4 @@
+import {loadModel} from '../learning/cache.ts'
 import {applyCommand, command, domainState, legacyEntities} from './commands.ts'
 import {
     createLocalDatabase,
@@ -61,14 +62,13 @@ export async function createRepository(
         return result
     }
     await reload()
-    const model = await database.getMetadata<Record<string, any>>(
-        `model-cache:${scope}`,
-    )
-    cached = domainState(
-        records!,
-        profile!,
-        model ? ({modelState: model} as DomainState) : undefined,
-    )
+    const model = await loadModel(database, profile!)
+    cached = domainState(records!, profile!)
+    if (model)
+        cached.modelState = {
+            ...model,
+            interactionLog: cached.modelState.interactionLog,
+        }
     if (channel)
         channel.onmessage = () => {
             void enqueue(async () => {
@@ -415,7 +415,7 @@ export async function createRepository(
                 records = recordMap(entities)
                 base = new Map()
                 outbox = []
-                cached = state
+                cached = {...state, predictionGeneration: next.generation}
                 notify()
             })
         },

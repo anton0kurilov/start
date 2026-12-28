@@ -6,6 +6,10 @@ export function setStateStorage(next) {
     backend = next
 }
 
+export function usesRepository() {
+    return Boolean(backend)
+}
+
 export function loadState() {
     if (backend) return backend.loadState()
     try {

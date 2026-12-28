@@ -136,7 +136,9 @@ function scoreCandidate(
             `Слово «${candidate.titleTerm}» в заголовке повысило оценку.`,
         )
     else if (confidence > 0 && interest > 0.55 && (score ?? 0) > 0.55)
-        reasons.push('По истории чтения вероятность открытия выше обычной.')
+        reasons.push(
+            'По истории чтения ваш интерес к этому материалу может быть выше обычного.',
+        )
     if (time > 0 && time <= now && freshness >= 0.5)
         reasons.push(
             'Публикация попала в подборку в первые сутки после выхода.',

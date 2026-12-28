@@ -1,6 +1,6 @@
 <script lang="ts">
     import {onMount, getContext} from 'svelte'
-    import type {ImpressionTracker} from '../app/impressions'
+    import {presentation, type ImpressionTracker} from '../app/impressions'
     import type {AppController} from '../app/controller'
     import type {Card} from '../app/types'
     import {
@@ -38,7 +38,7 @@
     function open(event: MouseEvent) {
         if (!href) event.preventDefault()
         else if (event.type !== 'auxclick' || event.button === 1)
-            controller.open(card)
+            controller.open(card, presentation(element))
     }
     const impressions = getContext<ImpressionTracker>('impressions')
     onMount(() => (href ? impressions.observe(element, () => card) : undefined))
