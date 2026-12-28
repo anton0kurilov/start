@@ -116,6 +116,17 @@
 
     &__title-label {
         min-width: 0;
+
+        &--pending {
+            font-size: var(--fontSizeBase);
+            line-height: var(--lineHeightTight);
+        }
+    }
+
+    &__new-picks {
+        display: block;
+        font-size: var(--fontSizeXs);
+        color: var(--colorSignalHigh);
     }
 
     &__title-icon {

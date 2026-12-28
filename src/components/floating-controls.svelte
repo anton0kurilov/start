@@ -21,6 +21,9 @@
     let showing = $state(false)
     const sources = $derived(view.feedStatuses)
     const failed = $derived(sources.filter((source) => source.error))
+    const requested = $derived(
+        sources.filter((source) => source.requested).length,
+    )
     const pending = $derived(sources.filter((source) => source.pending).length)
     const text = $derived.by(() => {
         view.now
@@ -36,8 +39,8 @@
         if (view.offline)
             return saved ? 'Нет сети · данные на ' + saved : 'Нет сети'
         if (view.refreshing)
-            return pending
-                ? `Проверено ${sources.length - pending} из ${sources.length}`
+            return pending && requested > 1
+                ? `Проверено ${requested - pending} из ${requested}`
                 : 'Обновляем…'
         if (failed.length === sources.length && failed.length)
             return saved ? 'Сбой · данные на ' + saved : 'Сбой обновления'
@@ -139,6 +142,16 @@
                         <dd>{time(source.checkedAt)}</dd>
                         <dt>Новые материалы</dt>
                         <dd>{time(source.newAt)}</dd>
+                        {#if source.nextAt !== null && !source.pending}
+                            <dt>Следующая проверка</dt>
+                            <dd>
+                                {source.nextAt > view.now
+                                    ? time(source.nextAt)
+                                    : view.offline
+                                      ? 'При подключении'
+                                      : 'Скоро'}
+                            </dd>
+                        {/if}
                     </dl>
                 </section>
             {:else}

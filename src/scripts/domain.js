@@ -1,3 +1,4 @@
+import {timing} from '../feeds/schedule.js'
 import {recentItems} from '../feeds/recent.js'
 import {hidesItem, isReaction} from './reactions.js'
 import {
@@ -390,16 +391,23 @@ export function setAutoMarkReadOnScroll(isEnabled) {
     saveState(state)
 }
 
-export function setAutoRefreshFeeds(isEnabled) {
+export function setAutoRefreshFeeds(
+    isEnabled,
+    interval = state.settings?.refreshInterval,
+) {
     const nextValue = Boolean(isEnabled)
     const currentValue = Boolean(state.settings?.autoRefreshFeeds)
-    if (currentValue === nextValue) {
+    if (
+        currentValue === nextValue &&
+        state.settings?.refreshInterval === interval
+    ) {
         return
     }
     state.settings = {
         ...DEFAULT_SETTINGS,
         ...(state.settings || {}),
         autoRefreshFeeds: nextValue,
+        ...(interval && {refreshInterval: interval}),
     }
     saveState(state)
 }
@@ -754,7 +762,8 @@ function attach(feed, snapshot) {
 export function restoreFeeds(entries) {
     const feeds = state.folders.flatMap((folder) => folder.feeds)
     for (const snapshot of entries) {
-        if (snapshots.has(snapshot.url)) continue
+        const existing = snapshots.get(snapshot.url)
+        if (existing && existing.attemptedAt >= snapshot.attemptedAt) continue
         const matches = feeds.filter((feed) => feed.url === snapshot.url)
         if (!matches.length) continue
         snapshots.set(snapshot.url, snapshot)
@@ -818,11 +827,11 @@ export async function refreshAll({signal, url, now = Date.now, prepared} = {}) {
         const previous = snapshots.get(address)
         const checkedAt = message ? (previous?.checkedAt ?? null) : now()
         const known = new Set(previous?.items.map((item) => item.id) || [])
-        const newAt =
-            items && recentItems(items).some((item) => !known.has(item.id))
-                ? checkedAt
-                : (previous?.newAt ?? null)
+        const recent = items && recentItems(items)
+        const changed = recent?.some((item) => !known.has(item.id))
+        const newAt = changed ? checkedAt : (previous?.newAt ?? null)
         const snapshot = {
+            ...timing(previous, recent, checkedAt, changed),
             url: address,
             attemptedAt,
             checkedAt,

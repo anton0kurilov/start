@@ -1,7 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {rankRecommendations} from '../../src/recommendations/ranker.ts'
-import {selectRecommendations} from '../../src/recommendations/selection.ts'
+import {
+    selectRecommendations,
+    readingSession,
+} from '../../src/recommendations/selection.ts'
 
 const now = Date.parse('2026-11-10T12:00:00Z')
 function article(
@@ -236,4 +239,43 @@ test('explicit feedback can outweigh a mature model without turning neutral choi
     )
     assert.equal(positive.items[0], b.item)
     assert.match(positive.reasons.get(b.item).join(' '), /«автомобилей»/)
+})
+
+test('reading sessions retain removed stories and reasons and count only distinct additions', () => {
+    const state = {
+        folders: [{feeds: [{id: 'feed', url: 'https://example.org/feed'}]}],
+        settings: {blockedTitlePhrases: []},
+    }
+    const api = {
+        getFeedItemUsefulness: () => ({score: null}),
+        isItemVisited: () => false,
+        isItemDismissed: () => false,
+    }
+    const title = 'Утренний обзор новостей науки и техники'
+    const a = article('a').item
+    const b = article('b', {title}).item
+    const c = article('c').item
+    const select = (items) =>
+        selectRecommendations(undefined, items, state, api, now)
+    const initial = readingSession(undefined, select([a, b]), state)
+    const incoming = select([
+        article('copy', {link: a.link + '?utm_source=rss'}).item,
+        article('duplicate', {title, age: 2}).item,
+        c,
+    ])
+    const next = readingSession(initial, incoming, state)
+    assert.deepEqual(next.pending, [c])
+    assert.equal(next.displayed, initial.displayed)
+    assert.equal(next.displayed.reasons, initial.displayed.reasons)
+    assert.equal(readingSession(next, incoming, state), next)
+    const removed = readingSession(next, select([]), state)
+    assert.deepEqual(removed.pending, [])
+    assert.equal(removed.displayed, initial.displayed)
+    state.settings.blockedTitlePhrases = ['обзор']
+    const filtered = readingSession(removed, select([a]), state)
+    assert.deepEqual(filtered.displayed.items, [a])
+    state.predictionGeneration = 'another-profile'
+    const switched = readingSession(filtered, select([c]), state)
+    assert.deepEqual(switched.displayed.items, [c])
+    assert.deepEqual(switched.pending, [])
 })

@@ -1,3 +1,4 @@
+import {refreshIntervals} from '../feeds/schedule.js'
 import {hidesItem, isReaction} from '../scripts/reactions.js'
 import {
     createClickObservation,
@@ -185,11 +186,13 @@ export function applyCommand(
         put('subscription', row.id, {...row.data, ...changes})
     } else if (cmd.type === 'preference.set') {
         requireValue(
-            [
-                'autoMarkReadOnScroll',
-                'autoRefreshFeeds',
-                'showRecommendedColumn',
-            ].includes(p.key) && typeof p.value === 'boolean',
+            p.key === 'refreshInterval'
+                ? refreshIntervals.includes(p.value)
+                : [
+                      'autoMarkReadOnScroll',
+                      'autoRefreshFeeds',
+                      'showRecommendedColumn',
+                  ].includes(p.key) && typeof p.value === 'boolean',
         )
         put('preference', p.key, {value: p.value})
     } else if (cmd.type === 'phrase.set') {
@@ -415,6 +418,10 @@ export function legacyEntities(
         'showRecommendedColumn',
     ])
         put('preference', key, {value: (state.settings as any)[key]})
+    if (state.settings.refreshInterval)
+        put('preference', 'refreshInterval', {
+            value: state.settings.refreshInterval,
+        })
     for (const phrase of state.settings.blockedTitlePhrases)
         put('phrase', digest(phrase.toLowerCase()), {phrase, enabled: true})
     for (const key of state.visitedItemKeys)

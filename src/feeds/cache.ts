@@ -11,6 +11,9 @@ export interface FeedSnapshot {
     checkedAt: number | null
     newAt: number | null
     error: string
+    failures?: number
+    quietChecks?: number
+    intervalMinutes?: number
 }
 
 const lifetime = 7 * 86400000
@@ -147,7 +150,36 @@ export function feedCache(database: LocalDatabase, profile: Profile) {
             },
         )
     }
+    // After acquiring the per-URL lock, another tab may have just saved
+    // a fresh response. Reading one URL must never prune other subscriptions.
+    function newer(url: string, after: number, now: number) {
+        return database.transaction<FeedSnapshot | undefined>(
+            ['metadata'],
+            'readonly',
+            (tx, result, protect) => {
+                const store = tx.objectStore('metadata')
+                const request = store.get(indexKey)
+                request.onsuccess = protect(() => {
+                    const index: Index | undefined = request.result?.value
+                    if (index?.generation !== profile.generation) return
+                    const entry = index.entries.find((row) => row.url === url)
+                    if (
+                        !entry ||
+                        entry.attemptedAt <= after ||
+                        entry.expires <= now
+                    )
+                        return
+                    const body = store.get(key(url))
+                    body.onsuccess = protect(() => {
+                        const value = body.result?.value
+                        if (valid(value, entry)) result(value)
+                    })
+                })
+            },
+        )
+    }
     return {
+        newer,
         load: (urls: Set<string>, now: number) =>
             update(now, urls, undefined, true),
         prune: (urls: Set<string>, now: number) => update(now, urls),

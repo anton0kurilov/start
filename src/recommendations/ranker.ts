@@ -59,6 +59,35 @@ function preferencesFor(history: Interaction[]) {
     return {balance, sources, terms}
 }
 
+function headline(item: Item) {
+    const title = item.title.toLowerCase().replace(/\s+/g, ' ').trim()
+    const words = [...new Set(title.match(/[\p{L}\p{N}]{3,}/gu))]
+    return {title, words}
+}
+
+export function matchesArticle(items: Item[]) {
+    const links = new Set(items.map((item) => articleKey(item.link)))
+    const times = new Map<string, number[]>()
+    for (const item of items) {
+        const {title, words} = headline(item)
+        if (words.length >= 5 && item.date) {
+            const dates = times.get(title) || []
+            dates.push(item.date.getTime())
+            times.set(title, dates)
+        }
+    }
+    return (item: Item) => {
+        if (links.has(articleKey(item.link))) return true
+        const published = item.date?.getTime()
+        return (
+            !!published &&
+            !!times
+                .get(headline(item).title)
+                ?.some((time) => Math.abs(time - published) <= day)
+        )
+    }
+}
+
 function scoreCandidate(
     candidate: Candidate,
     now: number,
@@ -91,8 +120,7 @@ function scoreCandidate(
         weights.favorite * Number(favorite) +
         topic -
         sourcePenalty
-    const title = item.title.toLowerCase().replace(/\s+/g, ' ').trim()
-    const words = [...new Set(title.match(/[\p{L}\p{N}]{3,}/gu))]
+    const {title, words} = headline(item)
     const reasons: string[] = []
     if (topic > 0 && candidate.liked)
         reasons.push('Вы попросили больше материалов, похожих на этот.')

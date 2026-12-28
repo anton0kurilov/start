@@ -1,9 +1,9 @@
 import type {DomainState} from '../app/sync-types'
 import type {Item, Usefulness, Reaction} from '../app/types'
-import {isReaction} from '../scripts/reactions.js'
+import {hidesItem, isReaction} from '../scripts/reactions.js'
 import {itemKey} from '../app/item-identity.ts'
 import type * as domain from '../scripts/domain.js'
-import {rankRecommendations, type Candidate} from './ranker.ts'
+import {matchesArticle, rankRecommendations, type Candidate} from './ranker.ts'
 
 type Selectors = Pick<
     typeof domain,
@@ -88,5 +88,59 @@ export function selectRecommendations(
             now,
             state.modelState?.interactionLog,
         ),
+    }
+}
+
+export interface RecommendationSession {
+    configuration: string
+    displayed: Selection['result']
+    known: (item: Item) => boolean
+    latest: Selection
+    pending: Item[]
+}
+
+// Keep the actual displayed objects and their original explanations even
+// after an article drops out of the latest RSS response. Live read and
+// reaction flags are applied by the controller when building cards.
+export function readingSession(
+    previous: RecommendationSession | undefined,
+    selection: Selection,
+    state: DomainState,
+): RecommendationSession {
+    const configuration = JSON.stringify([
+        state.predictionGeneration,
+        state.settings.blockedTitlePhrases,
+        state.folders.flatMap((folder) => folder.feeds),
+    ])
+    if (
+        previous?.latest === selection &&
+        previous.configuration === configuration
+    )
+        return previous
+    const restored =
+        previous &&
+        [...previous.latest.preferences].some(
+            ([key, value]) =>
+                hidesItem(value) &&
+                !hidesItem(selection.preferences.get(key)) &&
+                !previous.displayed.items.some((item) => itemKey(item) === key),
+        )
+    if (
+        !previous?.displayed.items.length ||
+        previous.configuration !== configuration ||
+        restored
+    ) {
+        return {
+            configuration,
+            displayed: selection.result,
+            known: matchesArticle(selection.inputs.map((input) => input.item)),
+            latest: selection,
+            pending: [],
+        }
+    }
+    return {
+        ...previous,
+        latest: selection,
+        pending: selection.result.items.filter((item) => !previous.known(item)),
     }
 }

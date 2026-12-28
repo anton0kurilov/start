@@ -359,8 +359,8 @@ test('dialog traps focus, Escape restores origin and mobile navigation works', a
         page.getByRole('button', {name: 'Назад к разделам настроек'}),
     ).toBeFocused()
     await page
-        .getByRole('checkbox', {name: 'Автообновление каждые 5 минут'})
-        .check()
+        .getByRole('combobox', {name: 'Обновление лент'})
+        .selectOption('5')
     await page.getByRole('button', {name: 'Назад к разделам настроек'}).click()
     await expect(page.locator('.settings__navigation')).toBeVisible()
     await page.emulateMedia({reducedMotion: 'reduce'})
@@ -644,8 +644,8 @@ test('auto refresh waits in a hidden tab and resumes once visible', async ({
     await expect(page.locator('.feed__item')).toHaveCount(40)
     await settings(page, 'interface')
     await page
-        .getByRole('checkbox', {name: 'Автообновление каждые 5 минут'})
-        .check()
+        .getByRole('combobox', {name: 'Обновление лент'})
+        .selectOption('5')
     await close(page)
     await page.evaluate(() =>
         Object.defineProperty(document, 'visibilityState', {

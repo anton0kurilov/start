@@ -88,6 +88,15 @@ test.before(async () => {
             'utf8',
         ),
     )
+    await db.exec(
+        await readFile(
+            new URL(
+                '../../supabase/migrations/202612280002_start_refresh_interval.sql',
+                import.meta.url,
+            ),
+            'utf8',
+        ),
+    )
     const profile = await rpc(alice, 'create_profile')
     epoch = profile.epoch
     learningEpoch = profile.learningEpoch
@@ -255,6 +264,18 @@ test('an invalid command has a terminal receipt and does not block a following v
     ])
     assert.equal(result.receipts[0].code, 'PARENT_DELETED')
     assert.equal(result.receipts[1].status, 'accepted')
+})
+
+test('refresh settings accept only supported intervals', async () => {
+    const {result} = await push(
+        ['adaptive', '5', '15', '30', '0', 5].map((value) =>
+            command('preference.set', {key: 'refreshInterval', value}),
+        ),
+    )
+    assert.deepEqual(
+        result.receipts.map((receipt) => receipt.status === 'accepted'),
+        [true, true, true, true, false, false],
+    )
 })
 
 test('RLS, RPC and private schema deny another app user and direct writes', async () => {

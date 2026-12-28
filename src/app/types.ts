@@ -16,6 +16,7 @@ export interface Settings {
     semanticEnabled?: boolean
     autoMarkReadOnScroll: boolean
     autoRefreshFeeds: boolean
+    refreshInterval?: 'adaptive' | '5' | '15' | '30'
     showRecommendedColumn: boolean
     blockedTitlePhrases: string[]
 }
@@ -53,6 +54,7 @@ export interface Column {
     loading: boolean
     recommended: boolean
     learning?: boolean
+    newRecommendations?: number
     cards: Card[]
     hasFeeds: boolean
     errors: {id: string; name: string; message: string}[]
@@ -62,6 +64,8 @@ export interface FeedStatus {
     name: string
     url: string
     pending: boolean
+    requested: boolean
+    nextAt: number | null
     attemptedAt: number | null
     checkedAt: number | null
     newAt: number | null

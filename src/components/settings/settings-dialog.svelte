@@ -296,16 +296,37 @@
                                         checked,
                                     )}
                             />
-                            <CheckboxOption
-                                name="autoRefreshFeeds"
-                                label="Автообновление каждые 5 минут"
-                                checked={view.settings.autoRefreshFeeds}
-                                onchange={(checked) =>
-                                    controller.setting(
-                                        'autoRefreshFeeds',
-                                        checked,
+                            <label for="refresh-mode">Обновление лент</label>
+                            <select
+                                class="control"
+                                id="refresh-mode"
+                                value={view.settings.autoRefreshFeeds
+                                    ? (view.settings.refreshInterval ?? '5')
+                                    : 'manual'}
+                                onchange={(event) =>
+                                    controller.refreshMode(
+                                        event.currentTarget.value,
                                     )}
-                            />
+                            >
+                                <option value="adaptive">Автоматически</option>
+                                <option value="5">Каждые 5 минут</option>
+                                <option value="15">Каждые 15 минут</option>
+                                <option value="30">Каждые 30 минут</option>
+                                <option value="manual">Только вручную</option>
+                            </select>
+                            <p class="settings__note">
+                                {#if !view.settings.autoRefreshFeeds}
+                                    Ленты проверяются при открытии страницы и по
+                                    кнопке обновления.
+                                {:else if view.settings.refreshInterval === 'adaptive'}
+                                    Чем чаще выходят публикации, тем чаще
+                                    проверяем источник. Интервал — от 5 минут до
+                                    3 часов.
+                                {:else}
+                                    После нескольких ошибок проверяем источник
+                                    реже.
+                                {/if}
+                            </p>
                         </div>
                     </div>
                     <div class="settings__card settings__block">

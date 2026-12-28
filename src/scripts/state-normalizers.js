@@ -1,3 +1,4 @@
+import {refreshIntervals} from '../feeds/schedule.js'
 import {isReaction} from './reactions.js'
 import {
     DEFAULT_SETTINGS,
@@ -57,6 +58,9 @@ export function normalizeSettings(rawSettings) {
         autoMarkReadOnScroll: Boolean(rawSettings.autoMarkReadOnScroll),
         semanticEnabled: Boolean(rawSettings.semanticEnabled),
         autoRefreshFeeds: Boolean(rawSettings.autoRefreshFeeds),
+        ...(refreshIntervals.includes(rawSettings.refreshInterval) && {
+            refreshInterval: rawSettings.refreshInterval,
+        }),
         showRecommendedColumn: Boolean(
             rawSettings.showRecommendedColumn ??
             rawSettings.showFavoritesColumn,
@@ -256,7 +260,8 @@ function normalizeInteractionEvent(rawEntry) {
 
 function normalizeInteractionType(value) {
     const normalizedType = normalizeText(value)
-    return ['impression', 'click'].includes(normalizedType) || isReaction(normalizedType)
+    return ['impression', 'click'].includes(normalizedType) ||
+        isReaction(normalizedType)
         ? normalizedType
         : ''
 }

@@ -186,6 +186,8 @@
     &--open {
         opacity: 1;
         visibility: visible;
+        // Inputs must be focusable immediately when the dialog reopens.
+        transition-property: opacity;
         pointer-events: auto;
 
         .settings__panel {

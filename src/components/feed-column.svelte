@@ -22,6 +22,14 @@
     let content: HTMLElement
     let reading: ReturnType<typeof createReadingPosition> | undefined
     let newItems = $state(false)
+    const pending = $derived(column.newRecommendations ?? 0)
+    const notice = $derived.by(() => {
+        if (!pending) return 'Новые материалы'
+        const form = new Intl.PluralRules('ru').select(pending)
+        if (form === 'one') return pending + ' новая рекомендация'
+        if (form === 'few') return pending + ' новые рекомендации'
+        return pending + ' новых рекомендаций'
+    })
     let dismissedErrors = $state('')
     const errorsKey = $derived(
         column.errors.map((e) => `${e.id}:${e.name}:${e.message}`).join('|'),
@@ -40,10 +48,22 @@
             (keys) => void controller.read(keys, true, 'auto'),
             () => autoRead,
         )
-        return controller.beforeUpdate(() => {
+        const key = column.key
+        const observer = column.recommended
+            ? null
+            : new IntersectionObserver(([entry]) => {
+                  controller.columnVisibility(key, entry.isIntersecting)
+              })
+        observer?.observe(element)
+        const unsubscribe = controller.beforeUpdate(() => {
             reading?.capture()
             void tick().then(() => reading?.restore())
         })
+        return () => {
+            observer?.disconnect()
+            if (observer) controller.columnVisibility(key, false)
+            unsubscribe()
+        }
     })
     $effect(() => {
         autoRead
@@ -60,7 +80,7 @@
 >
     <Button
         class="columns__new-items-notice"
-        hidden={!newItems}
+        hidden={!newItems || !!pending}
         aria-live="polite"
         aria-label="Новые материалы сверху. Перейти к началу колонки"
         data-action="scroll-new-items-to-top"
@@ -76,13 +96,23 @@
                 <button
                     class="columns__top-button"
                     type="button"
-                    aria-label={`К началу колонки «${column.title}»`}
-                    onclick={() => reading?.toTop()}
+                    aria-label={pending
+                        ? notice + '. Показать новую подборку'
+                        : `К началу колонки «${column.title}»`}
+                    onclick={() => {
+                        reading?.toTop()
+                        if (pending) controller.acceptRecommendations()
+                    }}
                     >{#if column.recommended}<Icon
                             name="recommended"
                             class="columns__title-icon"
-                        />{/if}<span class="columns__title-label"
-                        >{column.title}</span
+                        />{/if}<span
+                        class="columns__title-label"
+                        class:columns__title-label--pending={!!pending}
+                        >{column.title}{#if pending}<span
+                                class="columns__new-picks"
+                                aria-live="polite">↑ {notice}</span
+                            >{/if}</span
                     ></button
                 >
             </h2>

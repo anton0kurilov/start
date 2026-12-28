@@ -2,6 +2,8 @@ import {createFeedRefresh} from '../feeds/refresh.ts'
 import {readonly, writable} from 'svelte/store'
 import {
     currentReactions,
+    readingSession,
+    type RecommendationSession,
     selectRecommendations,
     type Selection,
 } from '../recommendations/selection.ts'
@@ -13,10 +15,7 @@ import {repositoryPredictionStorage} from './repository-predictions.ts'
 import {itemKey} from './item-identity.ts'
 export {itemKey} from './item-identity.ts'
 import * as domain from '../scripts/domain.js'
-import {
-    AUTO_REFRESH_INTERVAL_MS,
-    MAX_ITEMS_PER_FOLDER,
-} from '../scripts/constants.js'
+import {MAX_ITEMS_PER_FOLDER} from '../scripts/constants.js'
 import {normalizeHttpUrl, normalizeUrl} from '../scripts/utils.js'
 import {createPredictions, type PredictionHistoryStatus} from './predictions.ts'
 import {createSemantics, SEMANTIC_DOWNLOAD_BYTES} from './semantics.ts'
@@ -73,15 +72,21 @@ export function createAppController({
     }
     let shadowPreparing = false
     let lastSemanticProgress = 0
+    const visibleFolders = new Set<string>()
     let selection: Selection | undefined
+    let session: RecommendationSession | undefined
     const feeds = createFeedRefresh({
         api,
         repository,
         now,
         isOnline,
+        visible: () => !pageHidden(),
         publish,
-        finished() {
-            selection = undefined
+        finished(replaceSelection) {
+            if (replaceSelection) {
+                session = undefined
+                selection = undefined
+            }
             void prepareShadowItems()
             publish()
             schedule()
@@ -126,6 +131,8 @@ export function createAppController({
                     name: feed.name,
                     url: feed.url,
                     pending: feeds.pending(feed.url),
+                    requested: feeds.requested(feed.url),
+                    nextAt: feeds.nextAt(feed.url, timestamp),
                     attemptedAt: data?.attemptedAt ?? null,
                     checkedAt: data?.checkedAt ?? null,
                     newAt: data?.newAt ?? null,
@@ -157,21 +164,30 @@ export function createAppController({
                 timestamp,
                 reactions,
             )
-            const {reasons, items, learning} = selection.result
+            // On a cold start, build the first selection from all sources.
+            // A restored selection is immediately readable during revalidation.
+            if (!session || session.displayed.items.length || !feeds.busy)
+                session = readingSession(session, selection, state)
+            const {reasons, items, learning} = session.displayed
             columns.unshift({
                 key: 'recommended',
                 title: 'Рекомендуемое',
                 loading: feeds.busy,
                 recommended: true,
+                newRecommendations: session.pending.filter(
+                    (item) => !api.isItemVisited(itemKey(item)),
+                ).length,
                 hasFeeds: folders.some((folder) => folder.feeds.length),
                 errors: [],
                 learning,
-                cards: items.map((item) => ({
-                    ...card(item),
-                    reasons: reasons.get(item),
-                })),
+                cards: items
+                    .filter((item) => !api.isItemDismissed(itemKey(item)))
+                    .map((item) => ({
+                        ...card(item),
+                        reasons: reasons.get(item),
+                    })),
             })
-        } else selection = undefined
+        } else session = selection = undefined
         return {
             reactions,
             feedbackGeneration: state.predictionGeneration,
@@ -302,42 +318,55 @@ export function createAppController({
         clearTimeout(timer)
         if (
             disposed ||
-            !host ||
-            feeds.busy ||
-            !view.settings.autoRefreshFeeds ||
-            !view.folders.some((folder) => folder.feeds.length)
+            !clock ||
+            feeds.restoring ||
+            pageHidden() ||
+            !isOnline() ||
+            !view.settings.autoRefreshFeeds
         )
             return
-        const due = (feeds.lastAttempt ?? NaN) + AUTO_REFRESH_INTERVAL_MS
-        const delay = Number.isFinite(due)
-            ? Math.max(0, due - now())
-            : AUTO_REFRESH_INTERVAL_MS
-        if (
-            !delay &&
-            (!isOnline() || host.document.visibilityState === 'hidden')
-        )
-            return
-        timer = setTimeout(wakeup, delay)
+        const timestamp = now()
+        let next = Infinity
+        for (const {url} of view.feedStatuses) {
+            if (!feeds.pending(url))
+                next = Math.min(next, feeds.nextAt(url, timestamp) ?? Infinity)
+        }
+        if (Number.isFinite(next))
+            timer = setTimeout(wakeup, Math.max(0, next - timestamp))
     }
     function wakeup() {
         if (disposed) return
-        const last = feeds.lastAttempt ?? NaN
-        const elapsed = Number.isFinite(last) ? now() - last : Infinity
         if (
-            !feeds.busy &&
-            view.settings.autoRefreshFeeds &&
-            elapsed >= AUTO_REFRESH_INTERVAL_MS &&
+            clock &&
+            !feeds.restoring &&
+            !pageHidden() &&
             isOnline() &&
-            host?.document.visibilityState !== 'hidden'
-        )
-            void refresh()
-        else schedule()
+            view.settings.autoRefreshFeeds
+        ) {
+            const timestamp = now()
+            const targets = new Set<string>()
+            const folders = [...view.folders].sort(
+                (a, b) =>
+                    Number(visibleFolders.has(b.id)) -
+                    Number(visibleFolders.has(a.id)),
+            )
+            for (const folder of folders) {
+                for (const {url} of folder.feeds) {
+                    const due = feeds.nextAt(url, timestamp)
+                    if (due !== null && due <= timestamp && !feeds.pending(url))
+                        targets.add(url)
+                }
+            }
+            if (targets.size) void feeds.automatic(targets)
+        }
+        schedule()
     }
     function cancelRequests() {
         requests.abort()
         requests = new AbortController()
         generation += 1
         feeds.cancel()
+        session = selection = undefined
     }
     function refresh() {
         return disposed ? Promise.resolve() : feeds.refresh()
@@ -347,6 +376,7 @@ export function createAppController({
         wakeup()
     }
     function offline() {
+        clearTimeout(timer)
         publish()
     }
     function pageHidden() {
@@ -485,14 +515,22 @@ export function createAppController({
                 store.set(view)
             }
         }, 60000)
-        void feeds.start()
-        schedule()
+        void feeds.start().then(wakeup)
     }
     return {
         state: readonly(store),
         start,
         refresh,
         retryFeeds: feeds.retry,
+        columnVisibility(key: string, visible: boolean) {
+            const id = key.slice('folder:'.length)
+            if (visible) visibleFolders.add(id)
+            else visibleFolders.delete(id)
+        },
+        acceptRecommendations() {
+            session = selection = undefined
+            publish()
+        },
         beforeUpdate(fn: () => void) {
             beforeUpdate.add(fn)
             return () => {
@@ -677,10 +715,34 @@ export function createAppController({
                 ),
             )
         },
+        refreshMode(mode: string) {
+            return change(async () => {
+                const enabled = mode !== 'manual'
+                const commands = [
+                    command('preference.set', {
+                        key: 'autoRefreshFeeds',
+                        value: enabled,
+                    }),
+                ]
+                if (enabled)
+                    commands.push(
+                        command('preference.set', {
+                            key: 'refreshInterval',
+                            value: mode,
+                        }),
+                    )
+                await persist(commands, () =>
+                    api.setAutoRefreshFeeds(
+                        enabled,
+                        enabled ? mode : undefined,
+                    ),
+                )
+            })
+        },
         setting(
             key: keyof Omit<
                 Settings,
-                'blockedTitlePhrases' | 'semanticEnabled'
+                'blockedTitlePhrases' | 'semanticEnabled' | 'refreshInterval'
             >,
             enabled: boolean,
         ) {
