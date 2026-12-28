@@ -1,3 +1,4 @@
+import {isReaction} from './reactions.js'
 import {
     MAX_MODEL_EVENTS,
     MAX_MODEL_FEATURES,
@@ -182,7 +183,14 @@ export function predictModelProbability(modelState, itemMeta, now = Date.now()) 
     const modelArtifacts = modelState?.modelArtifacts || createDefaultModelArtifacts()
     const calibrationArtifacts =
         modelState?.calibrationArtifacts || createDefaultCalibrationArtifacts()
-    const rawScore = predictRawScore(modelArtifacts, features)
+    let titleTerm = ''
+    let strongest = 0.15
+    const rawScore = predictRawScore(modelArtifacts, features, (key, contribution) => {
+        if (key.startsWith('title:') && contribution > strongest) {
+            strongest = contribution
+            titleTerm = key.slice(6)
+        }
+    })
     const rankingProbability = sigmoid(rawScore)
     const calibratedProbability = calibrationArtifacts.ready
         ? sigmoid(
@@ -192,6 +200,7 @@ export function predictModelProbability(modelState, itemMeta, now = Date.now()) 
         : rankingProbability
     return {
         rawScore,
+        titleTerm,
         rankingProbability,
         probability: calibratedProbability,
     }
@@ -201,7 +210,7 @@ export function hasPendingWeakNegativeTransitions(modelState, now = Date.now()) 
     const groupedItems = groupEventsByItemKey(modelState?.interactionLog)
     const trainedAt = normalizeTimestamp(modelState?.modelArtifacts?.trainedAt)
     return groupedItems.some((entry) => {
-        if (entry.dismissAt || entry.clickAt || !entry.lastImpressionAt) {
+        if (entry.preference || entry.dismissAt || entry.clickAt || !entry.lastImpressionAt) {
             return false
         }
         const weakNegativeAt =
@@ -272,7 +281,7 @@ function normalizeEvent(rawEvent) {
 
 function normalizeEventType(value) {
     const eventType = normalizeText(value)
-    return ['impression', 'click', 'dismiss'].includes(eventType)
+    return ['impression', 'click'].includes(eventType) || isReaction(eventType)
         ? eventType
         : ''
 }
@@ -299,6 +308,7 @@ function buildLabeledSamples(interactionLog, now) {
             labelAt = entry.clickAt
             baseWeight = MODEL_POSITIVE_WEIGHT
         } else if (
+            !entry.preference &&
             entry.lastImpressionAt &&
             now - entry.lastImpressionAt >= MODEL_IMPRESSION_NEGATIVE_DELAY_MS
         ) {
@@ -638,6 +648,10 @@ function groupEventsByItemKey(interactionLog) {
             current.clickAt = Math.max(current.clickAt, event.recordedAt)
         } else if (event.type === 'dismiss') {
             current.dismissAt = Math.max(current.dismissAt, event.recordedAt)
+        } else if (isReaction(event.type)) {
+            // Targeted preferences affect ranking directly. Do not infer a
+            // missed click from an item the reader deliberately set aside.
+            current.preference = true
         }
 
         aggregate.set(event.itemKey, current)
@@ -750,7 +764,7 @@ function pushFeature(features, featureKey, value) {
     features[normalizedKey] = (features[normalizedKey] || 0) + normalizedValue
 }
 
-function extractTitleTokens(value) {
+export function extractTitleTokens(value) {
     const text = normalizeText(value)
         .toLowerCase()
         .replace(/[^a-zа-яё0-9\s]/gi, ' ')
@@ -832,18 +846,20 @@ function computeRecencyWeight(labelAt, now) {
     return Math.pow(0.5, ageMs / MODEL_RECENCY_HALF_LIFE_MS)
 }
 
-function predictRawScore(modelArtifacts, features) {
+function predictRawScore(modelArtifacts, features, onFeature = null) {
     let rawScore = Number(modelArtifacts?.bias || 0)
     features.forEach(([featureKey, value]) => {
         const weight = Number(modelArtifacts?.weights?.[featureKey] || 0)
         if (!weight) {
             return
         }
-        rawScore += clamp(
+        const contribution = clamp(
             weight * value,
             -MODEL_MAX_FEATURE_CONTRIBUTION,
             MODEL_MAX_FEATURE_CONTRIBUTION,
         )
+        rawScore += contribution
+        onFeature?.(featureKey, contribution)
     })
     return clamp(rawScore, -12, 12)
 }

@@ -30,7 +30,9 @@ export function createImpressionTracker(
                                 if (
                                     getCard &&
                                     !document.hidden &&
-                                    !document.querySelector('.settings--open')
+                                    !document.querySelector(
+                                        '.settings--open, .feedback[open]',
+                                    )
                                 ) {
                                     const column =
                                         element.closest?.('[data-column-key]')
@@ -59,7 +61,7 @@ export function createImpressionTracker(
                                             getCard &&
                                             !document.hidden &&
                                             !document.querySelector(
-                                                '.settings--open',
+                                                '.settings--open, .feedback[open]',
                                             )
                                         )
                                             onShow(getCard())

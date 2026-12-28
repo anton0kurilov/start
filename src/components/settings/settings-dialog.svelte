@@ -306,6 +306,23 @@
                                         checked,
                                     )}
                             />
+                        </div>
+                    </div>
+                    <div class="settings__card settings__block">
+                        <div class="settings__card-head">
+                            <h4 class="settings__subtitle">Рекомендации</h4>
+                            <p class="settings__note">
+                                В подборке учитываются открытия, ваши реакции,
+                                свежесть и избранные источники. Нажмите на
+                                значок рядом со временем публикации, чтобы
+                                изменить предпочтения.
+                            </p>
+                            <p class="settings__note">
+                                Публикаций с вашей оценкой — {view.reactions
+                                    .size}
+                            </p>
+                        </div>
+                        <div class="settings__options settings__options--plain">
                             <CheckboxOption
                                 name="showRecommendedColumn"
                                 label="Показывать колонку с рекомендуемыми публикациями"
@@ -342,8 +359,8 @@
                                 >
                             </div>
                             <p class="settings__note">
-                                Публикации обрабатываются на устройстве. Новый
-                                прогноз собирает данные для проверки точности.
+                                Новый прогноз проверяется на устройстве и пока
+                                не влияет на подборку.
                             </p>
                         </div>
                         {#if ['checking', 'downloading', 'preparing'].includes(view.semantics?.status || '')}

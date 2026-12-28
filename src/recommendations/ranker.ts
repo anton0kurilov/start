@@ -1,3 +1,4 @@
+import {extractTitleTokens} from '../scripts/model-state.js'
 import type {Item} from '../app/types'
 import {MAX_ITEMS_PER_FOLDER} from '../scripts/constants.js'
 import {normalizeHttpUrl} from '../scripts/utils.js'
@@ -10,11 +11,13 @@ export interface Candidate {
     dismissed: boolean
     score: number | null
     samples?: number
+    titleTerm?: string
+    liked?: boolean
 }
 
 interface Interaction {
     type: string
-    snapshot?: {feedId?: string}
+    snapshot?: {feedId?: string; title?: string}
 }
 
 const fullConfidenceSamples = 120
@@ -35,18 +38,44 @@ function articleKey(link: string) {
     return url.href
 }
 
-function earlyPreferences(history: Interaction[]) {
+function preferencesFor(history: Interaction[]) {
+    const sources = new Set<string>()
+    const terms = new Map<string, number>()
     const balance = new Map<string, number>()
     for (const {type, snapshot} of history) {
         const id = snapshot?.feedId
+        if (type === 'source' && id) sources.add(id)
+        if (type === 'like' || type === 'topic') {
+            for (const term of extractTitleTokens(snapshot?.title)) {
+                terms.set(
+                    term,
+                    (terms.get(term) || 0) + (type === 'like' ? 1 : -1),
+                )
+            }
+        }
         if (!id || (type !== 'click' && type !== 'dismiss')) continue
         balance.set(id, (balance.get(id) || 0) + (type === 'click' ? 1 : -1))
     }
-    return balance
+    return {balance, sources, terms}
 }
 
-function scoreCandidate(candidate: Candidate, now: number, balance: number) {
+function scoreCandidate(
+    candidate: Candidate,
+    now: number,
+    preferences: ReturnType<typeof preferencesFor>,
+) {
     const {item, favorite, score, samples = fullConfidenceSamples} = candidate
+    const balance = preferences.balance.get(item.feedId) || 0
+    const terms = extractTitleTokens(item.title)
+    const matching = terms.filter(
+        (term) => (preferences.terms.get(term) || 0) > 0,
+    )
+    const affinity = terms.reduce(
+        (sum, term) => sum + (preferences.terms.get(term) || 0),
+        0,
+    )
+    const topic = Math.max(-0.25, Math.min(0.25, affinity * 0.08))
+    const sourcePenalty = preferences.sources.has(item.feedId) ? 0.3 : 0
     const time = item.date?.getTime() || 0
     const published = Math.min(time, now)
     const freshness = time ? 2 ** ((published - now) / day) : 0
@@ -59,10 +88,32 @@ function scoreCandidate(candidate: Candidate, now: number, balance: number) {
     const base =
         weights.interest * interest +
         weights.freshness * freshness +
-        weights.favorite * Number(favorite)
+        weights.favorite * Number(favorite) +
+        topic -
+        sourcePenalty
     const title = item.title.toLowerCase().replace(/\s+/g, ' ').trim()
     const words = [...new Set(title.match(/[\p{L}\p{N}]{3,}/gu))]
-    return {...candidate, base, published, words, title}
+    const reasons: string[] = []
+    if (topic > 0 && candidate.liked)
+        reasons.push('Вы попросили больше материалов, похожих на этот.')
+    else if (topic > 0)
+        reasons.push(
+            `Вы просили больше похожего. В заголовках совпало слово «${matching[0]}».`,
+        )
+    if (favorite && !sourcePenalty) reasons.push('Источник в избранном.')
+    if (balance > 0 && confidence < 1 && !sourcePenalty)
+        reasons.push('Вы открывали публикации этого источника.')
+    if (confidence > 0 && candidate.titleTerm)
+        reasons.push(
+            `Слово «${candidate.titleTerm}» в заголовке повысило оценку.`,
+        )
+    else if (confidence > 0 && interest > 0.55 && (score ?? 0) > 0.55)
+        reasons.push('По истории чтения вероятность открытия выше обычной.')
+    if (time > 0 && time <= now && freshness >= 0.5)
+        reasons.push(
+            'Публикация попала в подборку в первые сутки после выхода.',
+        )
+    return {...candidate, base, published, words, title, reasons}
 }
 
 type Scored = ReturnType<typeof scoreCandidate>
@@ -90,17 +141,13 @@ function uniqueArticles(
     now: number,
     history: Interaction[],
 ) {
-    const preferences = earlyPreferences(history)
+    const preferences = preferencesFor(history)
     const byLink = new Map<string, Scored>()
     for (const candidate of candidates) {
         const key = articleKey(candidate.item.link)
         if (!key) continue
         const previous = byLink.get(key)
-        const entry = scoreCandidate(
-            candidate,
-            now,
-            preferences.get(candidate.item.feedId) || 0,
-        )
+        const entry = scoreCandidate(candidate, now, preferences)
         if (!previous || compareCopies(entry, previous) < 0)
             byLink.set(key, entry)
     }
@@ -157,12 +204,30 @@ export function rankRecommendations(
                 }
             }
             const [next] = pool.splice(best, 1)
+            const newTerm = extractTitleTokens(next.title).find(
+                (term) => !seen.has(term) && next.words.includes(term),
+            )
+            if (selected.length && newTerm && !next.reasons.length)
+                next.reasons.push(
+                    `Для разнообразия поднимаем заголовки с новыми словами. Здесь впервые встречается «${newTerm}».`,
+                )
+            if (!next.visited)
+                next.reasons.push(
+                    'При отборе публикация ещё не была прочитана.',
+                )
+            if (!next.reasons.length)
+                next.reasons.push(
+                    'Когда новых материалов мало, подборку дополняют прочитанные.',
+                )
             selected.push(next)
             counts.set(next.sourceKey, (counts.get(next.sourceKey) || 0) + 1)
             for (const word of next.words) seen.add(word)
         }
     }
     return {
+        reasons: new Map(
+            selected.map((entry) => [entry.item, entry.reasons.slice(0, 3)]),
+        ),
         items: selected.map((entry) => entry.item),
         learning:
             selected.length > 0 &&

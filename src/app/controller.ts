@@ -1,5 +1,6 @@
 import {readonly, writable} from 'svelte/store'
 import {
+    currentReactions,
     selectRecommendations,
     type Selection,
 } from '../recommendations/selection.ts'
@@ -32,6 +33,7 @@ import type {
     Folder,
     Item,
     Result,
+    Reaction,
     Settings,
 } from './types'
 
@@ -80,6 +82,7 @@ export function createAppController({
     function snapshot(): AppViewState {
         const state = api.getState() as unknown as DomainState
         const timestamp = now()
+        const reactions = currentReactions(state)
         const folders = state.folders.map((f: Folder) => ({
             ...f,
             feeds: f.feeds.map((feed) => ({...feed})),
@@ -94,6 +97,7 @@ export function createAppController({
         const card = (item: Item): Card => ({
             ...item,
             itemKey: itemKey(item),
+            reaction: reactions.get(itemKey(item)),
             cardKey: `${item.feedId}:${item.id}`,
             visited: api.isItemVisited(itemKey(item)),
             dismissed: api.isItemDismissed(itemKey(item)),
@@ -124,18 +128,25 @@ export function createAppController({
                 state,
                 api,
                 timestamp,
+                reactions,
             )
+            const {reasons, items, learning} = selection.result
             columns.unshift({
                 key: 'recommended',
                 title: 'Рекомендуемое',
                 recommended: true,
                 hasFeeds: folders.some((folder) => folder.feeds.length),
                 errors: [],
-                learning: selection.result.learning,
-                cards: selection.result.items.map(card),
+                learning,
+                cards: items.map((item) => ({
+                    ...card(item),
+                    reasons: reasons.get(item),
+                })),
             })
         } else selection = undefined
         return {
+            reactions,
+            feedbackGeneration: state.predictionGeneration,
             persistenceError,
             sync: syncState,
             predictionHistory,
@@ -755,12 +766,19 @@ export function createAppController({
                 }),
             )
         },
-        dismiss(card: Card) {
-            const cmd = signal('dismiss', card)
-            if (!repository) predictions?.record('dismiss', card)
-            return change(() =>
-                persist(cmd, () => api.registerFeedItemDismiss(card)),
-            )
+        react(card: Card, reaction: Reaction | 'clear', expected?: Reaction) {
+            const cmd = signal(reaction, card)
+            if (expected) cmd.payload.expectedReaction = expected
+            return change(async () => {
+                if (repository) await repository.dispatch(cmd)
+                else {
+                    if (!api.setFeedItemReaction(card, reaction))
+                        throw new Error('Cannot save feedback')
+                    if (reaction === 'dismiss')
+                        predictions?.record('dismiss', card)
+                }
+                return true
+            }, false)
         },
         impression(card: Card) {
             if (disposed) return

@@ -1,3 +1,4 @@
+import {isReaction} from './reactions.js'
 import {
     DEFAULT_SETTINGS,
     MAX_CLICKED_ITEMS,
@@ -255,7 +256,7 @@ function normalizeInteractionEvent(rawEntry) {
 
 function normalizeInteractionType(value) {
     const normalizedType = normalizeText(value)
-    return ['impression', 'click', 'dismiss'].includes(normalizedType)
+    return ['impression', 'click'].includes(normalizedType) || isReaction(normalizedType)
         ? normalizedType
         : ''
 }

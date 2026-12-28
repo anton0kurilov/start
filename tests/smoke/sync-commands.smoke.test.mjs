@@ -162,3 +162,55 @@ test('synced observations mature after object keys are reordered and retain thei
         /IMMUTABLE_OBSERVATION/,
     )
 })
+
+test('a stale undo cannot remove a replacement reaction and neutral feedback survives a backup', async () => {
+    const {domainState, legacyEntities} =
+        await import('../../src/app/commands.ts')
+    const {newProfile} = await import('../../src/app/sync-types.ts')
+    const {normalizeStatePayload} =
+        await import('../../src/scripts/state-normalizers.js')
+    const {rebuildModelState} = await import('../../src/scripts/model-state.js')
+    const itemKey = 'https://example.org/feedback'
+    const react = (signal, expectedReaction) =>
+        command('item.signal', {
+            signal,
+            itemKey,
+            recordedAt: 1000,
+            snapshot: {title: 'Космические технологии'},
+            expectedReaction,
+        })
+    const records = ['impression', 'dismiss', 'seen'].reduce(
+        (map, signal) => applyCommand(map, react(signal)).records,
+        new Map(),
+    )
+    assert.equal(
+        applyCommand(records, react('clear', 'dismiss')).effects.length,
+        0,
+    )
+    const profile = newProfile()
+    const state = normalizeStatePayload(
+        JSON.parse(JSON.stringify(domainState(records, profile))),
+    )
+    const restored = legacyEntities(state)
+    assert.equal(
+        restored.find((row) => row.kind === 'feedback').data.dismissed,
+        true,
+    )
+    assert.deepEqual(
+        state.modelState.interactionLog.map((event) => event.type),
+        ['impression', 'seen'],
+    )
+    rebuildModelState(state.modelState, 86400000)
+    assert.equal(state.modelState.modelArtifacts.totalLabeledSamples, 0)
+    const updated = applyCommand(records, react('clear', 'seen')).records
+    assert.equal(
+        updated.get(entityKey('feedback', itemDigest(itemKey))).data.dismissed,
+        false,
+    )
+    assert.deepEqual(
+        domainState(updated, profile).modelState.interactionLog.map(
+            (event) => event.type,
+        ),
+        ['impression'],
+    )
+})

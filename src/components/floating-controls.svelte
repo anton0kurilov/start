@@ -8,11 +8,13 @@
         controller,
         openSettings,
         settingsOpen,
+        children,
     }: {
         state: AppViewState
         controller: AppController
         openSettings: () => void
         settingsOpen: boolean
+        children: import('svelte').Snippet
     } = $props()
     const date = $derived(
         state.lastUpdated ? new Date(state.lastUpdated) : null,
@@ -50,6 +52,7 @@
                     : controller.hideRefreshError()}
         />
     </div>
+    {@render children()}
     <div class="fab__updated">
         Обновлено: <span
             data-last-updated

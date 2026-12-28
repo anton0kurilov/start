@@ -1,3 +1,4 @@
+import {hidesItem, isReaction} from '../scripts/reactions.js'
 import {
     createClickObservation,
     recordObservationClick,
@@ -208,7 +209,8 @@ export function applyCommand(
             read(item.key, p.value, p.origin, item.expected)
     } else if (cmd.type === 'item.signal') {
         requireValue(
-            ['impression', 'exposure', 'click', 'dismiss'].includes(p.signal),
+            ['impression', 'exposure', 'click', 'clear'].includes(p.signal) ||
+                isReaction(p.signal),
         )
         const key = text(p.itemKey, 4096),
             id = itemDigest(key)
@@ -217,14 +219,33 @@ export function applyCommand(
             clicked: false,
             dismissed: false,
         }
-        if (p.signal === 'click' || p.signal === 'dismiss')
+        const reaction = isReaction(p.signal) || p.signal === 'clear'
+        if (reaction) {
+            requireValue(
+                Number.isSafeInteger(p.recordedAt) &&
+                    p.recordedAt > 0 &&
+                    p.snapshot &&
+                    typeof p.snapshot === 'object' &&
+                    !Array.isArray(p.snapshot),
+            )
+            const active = rows('event').filter(
+                (row) => row.data.itemKey === key && isReaction(row.data.type),
+            )
+            if (
+                p.expectedReaction &&
+                !active.some((row) => row.data.type === p.expectedReaction)
+            )
+                return {records, effects}
+            for (const row of active) put('event', row.id, {}, true)
+        }
+        if (p.signal === 'click' || reaction)
             put('feedback', id, {
                 ...previous,
                 clicked: previous.clicked || p.signal === 'click',
-                dismissed: previous.dismissed || p.signal === 'dismiss',
+                dismissed: reaction ? hidesItem(p.signal) : previous.dismissed,
             })
         if (p.signal === 'click') read(key, true, 'open', p.expected)
-        if (p.signal !== 'exposure') {
+        if (p.signal !== 'exposure' && p.signal !== 'clear') {
             const exists = rows('event').some(
                 (r) => r.data.itemKey === key && r.data.type === p.signal,
             )
@@ -236,7 +257,10 @@ export function applyCommand(
                     snapshot: p.snapshot,
                 })
         }
-        if (p.signal !== 'impression' && p.profileId) {
+        if (
+            ['click', 'exposure', 'dismiss'].includes(p.signal) &&
+            p.profileId
+        ) {
             const observationId = `${p.profileId}:${id}`
             const existing = get('observation', observationId, true)
             const row =
@@ -405,14 +429,14 @@ export function legacyEntities(
         feedback.set(key, {itemKey: key, clicked: true, dismissed: false})
     for (const event of state.modelState.interactionLog || []) {
         put('event', digest(JSON.stringify(event)), event)
-        if (event.type === 'click' || event.type === 'dismiss') {
+        if (event.type === 'click' || isReaction(event.type)) {
             const item = feedback.get(event.itemKey) || {
                 itemKey: event.itemKey,
                 clicked: false,
                 dismissed: false,
             }
             item.clicked ||= event.type === 'click'
-            item.dismissed ||= event.type === 'dismiss'
+            item.dismissed ||= hidesItem(event.type)
             feedback.set(event.itemKey, item)
         }
     }

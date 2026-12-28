@@ -1,3 +1,4 @@
+import {hidesItem, isReaction} from './reactions.js'
 import {
     CORS_PROXY,
     DEFAULT_SETTINGS,
@@ -561,6 +562,29 @@ export function registerFeedItemClick(itemMeta) {
     return true
 }
 
+export function setFeedItemReaction(itemMeta, type) {
+    const itemKey = stateNormalizers.normalizeItemKey(itemMeta?.itemKey)
+    if (!itemKey || (type !== 'clear' && !isReaction(type))) return false
+    const interactionLog = state.modelState.interactionLog.filter(
+        (event) => event.itemKey !== itemKey || !isReaction(event.type),
+    )
+    const modelState = {...state.modelState, interactionLog}
+    if (type !== 'clear') {
+        appendModelEvent(modelState, {
+            type,
+            itemKey,
+            recordedAt: Date.now(),
+            snapshot: buildModelItemSnapshot(itemMeta),
+        })
+    }
+    rebuildModelState(modelState, Date.now())
+    const next = {...state, modelState}
+    if (!saveState(next)) return false
+    state = next
+    refreshModelInteractionIndexes()
+    return true
+}
+
 export function registerFeedItemDismiss(itemMeta) {
     const normalizedItemKey = stateNormalizers.normalizeItemKey(
         itemMeta?.itemKey,
@@ -671,6 +695,7 @@ export function getFeedItemUsefulness(item, {includeClickBoost = true} = {}) {
         score,
         percentage,
         samples: displayTotalSamples,
+        titleTerm: prediction.titleTerm,
         label: hasPublishedCalibration ? `${percentage}%` : `~${percentage}%`,
         title: hasPublishedCalibration
             ? `Вероятность клика: ${percentage}%. Средний уровень: ${baselinePercentage}%. На основе ${displayTotalSamples} размеченных публикаций`
@@ -1109,8 +1134,8 @@ function createDismissedUsefulness() {
         tone: 'low',
         score: 0,
         percentage: 0,
-        label: 'скрыл',
-        title: 'Вы уже скрыли эту публикацию',
+        label: 'Неинтересно',
+        title: 'Исключено из рекомендаций',
     }
 }
 
@@ -1157,7 +1182,7 @@ function refreshModelInteractionIndexes() {
         if (!itemKey) {
             return
         }
-        if (event.type === 'dismiss') {
+        if (hidesItem(event.type)) {
             dismissedItemKeysSet.add(itemKey)
         }
         if (event.type === 'impression') {

@@ -79,6 +79,15 @@ test.before(async () => {
             'utf8',
         ),
     )
+    await db.exec(
+        await readFile(
+            new URL(
+                '../../supabase/migrations/202612280001_start_reactions.sql',
+                import.meta.url,
+            ),
+            'utf8',
+        ),
+    )
     const profile = await rpc(alice, 'create_profile')
     epoch = profile.epoch
     learningEpoch = profile.learningEpoch
@@ -178,6 +187,59 @@ test('a click is atomic across feedback, read state, event and CTR snapshot', as
     assert.equal(
         rows.find((r) => r.kind === 'observation').data.observation.clickAt,
         1000,
+    )
+})
+
+test('replacing and undoing preferences preserves a click and matches local state', async () => {
+    const key = 'https://example.com/reactions'
+    let records = new Map()
+    for (const signal of [
+        'click',
+        'like',
+        'dismiss',
+        'topic',
+        'source',
+        'item',
+        'seen',
+        'clear',
+    ]) {
+        const cmd = command('item.signal', {
+            itemKey: key,
+            signal,
+            snapshot: {title: 'Article'},
+            recordedAt: 5000,
+            expected: '0',
+        })
+        const {result} = await push([cmd])
+        assert.equal(
+            result.receipts[0].status,
+            'accepted',
+            JSON.stringify(result),
+        )
+        records = applyCommand(records, cmd).records
+        const stored = await asUser(
+            alice,
+            async (tx) =>
+                (
+                    await tx.query(
+                        "select data from start.records where data->>'itemKey'=$1 and not deleted order by kind,id",
+                        [key],
+                    )
+                ).rows,
+        )
+        const local = [...records.values()]
+            .filter((row) => !row.deleted)
+            .sort((a, b) => (a.kind + a.id).localeCompare(b.kind + b.id))
+        assert.deepEqual(
+            stored.map((row) => row.data),
+            local.map((row) => row.data),
+        )
+    }
+    assert.equal(
+        [...records.values()].filter(
+            (row) => !row.deleted && row.kind === 'event',
+        ).length,
+        1,
     )
 })
 

@@ -316,6 +316,10 @@
         min-width: 0;
     }
 
+    &--dismissed &-link {
+        opacity: var(--opacityDisabled);
+    }
+
     &-utility {
         display: inline-flex;
         align-items: center;

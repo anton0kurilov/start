@@ -8,6 +8,7 @@
         formatDateTime,
         normalizeHttpUrl,
     } from '../scripts/utils.js'
+    import {reactionLabels, type FeedbackActions} from '../app/feedback'
     import Icon from './ui/icon.svelte'
     let {
         card,
@@ -17,7 +18,14 @@
     let element: HTMLElement
     const href = $derived(normalizeHttpUrl(card.link))
     const label = $derived(card.usefulness.label)
-    const textBadge = $derived(!label.includes('%') && label !== 'посетил')
+    const feedback = getContext<FeedbackActions>('feedback')
+    const indicator = $derived(
+        card.reasons ? 'Почему рекомендуем' : 'Настроить рекомендации',
+    )
+    const dismissLabel = $derived(
+        card.dismissed ? 'Отменить реакцию' : 'Неинтересно',
+    )
+    const status = $derived(card.reaction ? reactionLabels[card.reaction] : '')
     const time = $derived.by(() => {
         now
         return formatRelativeTime(card.date)
@@ -69,31 +77,43 @@
         </div>
         <div class="feed__item-meta-controls">
             <div class="feed__item-actions">
-                <span
-                    class={`feed__item-utility feed__item-utility--${card.usefulness.tone}`}
-                    class:feed__item-utility--icon-only={!textBadge}
-                    title={card.usefulness.title}
-                    aria-label={card.usefulness.title}
+                <button
+                    class={`btn btn--ghost feed__item-utility feed__item-utility--${card.reaction === 'like' ? 'high' : card.usefulness.tone}`}
+                    class:feed__item-utility--icon-only={!card.dismissed}
+                    type="button"
+                    aria-haspopup="dialog"
+                    title={status || indicator}
+                    aria-label={indicator}
+                    onclick={() => feedback.explain(card)}
                 >
-                    {#if card.usefulness.tone !== 'learning'}<Icon
-                            name={label === 'посетил' ? 'eye' : 'like'}
+                    {#if card.dismissed}
+                        <span class="feed__item-utility-text"
+                            >{card.reaction === 'seen'
+                                ? 'Уже видел'
+                                : 'Неинтересно'}</span
+                        >
+                    {:else}
+                        <Icon
+                            name={card.reaction === 'like'
+                                ? 'like'
+                                : label === 'посетил'
+                                  ? 'eye'
+                                  : 'recommended'}
                             class="feed__item-utility-icon"
-                        />{/if}
-                    {#if textBadge}<span class="feed__item-utility-text"
-                            >{label}</span
-                        >{/if}
-                </span>
+                        />
+                    {/if}
+                </button>
                 <button
                     type="button"
                     class="btn btn--ghost feed__item-dismiss"
                     class:feed__item-dismiss--active={card.dismissed}
-                    aria-label="Показывать меньше похожих публикаций"
-                    title="Показывать меньше похожих публикаций"
+                    aria-label={dismissLabel}
+                    title={dismissLabel}
                     aria-pressed={card.dismissed}
                     data-action="dismiss-feed-item"
-                    onclick={() => controller.dismiss(card)}
+                    onclick={() => feedback.dismiss(card)}
                     ><Icon
-                        name="dislike"
+                        name={card.dismissed ? 'close' : 'dislike'}
                         class="feed__item-dismiss-icon"
                     /></button
                 >

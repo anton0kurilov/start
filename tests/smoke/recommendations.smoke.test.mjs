@@ -180,3 +180,60 @@ test('selection ignores click boosts, stays stable on read and reacts to filters
     dismissed = true
     assert.deepEqual(select(changed).result.items, [items[0]])
 })
+
+test('explanations use the snapshot of contributing signals, not a made-up interest', () => {
+    const a = article('a', {
+        title: 'Архитектура процессоров',
+        age: 2,
+        favorite: true,
+    })
+    const b = article('b', {title: 'Наука и технологии', age: 42})
+    const result = rankRecommendations([a, b], now)
+    assert.match(result.reasons.get(a.item).join(' '), /избранном/)
+    assert.match(result.reasons.get(a.item).join(' '), /сутки/)
+    assert.doesNotMatch(
+        result.reasons.get(b.item).join(' '),
+        /открывали|избранном|сутки/,
+    )
+    const trained = article('c', {
+        score: 0.7,
+        samples: 120,
+        title: 'Дизайн',
+        titleTerm: 'дизайн',
+    })
+    const reasons = rankRecommendations([trained], now).reasons.get(
+        trained.item,
+    )
+    assert.match(reasons.join(' '), /«дизайн»/)
+})
+
+test('explicit feedback can outweigh a mature model without turning neutral choices into negatives', () => {
+    const a = article('a', {
+        sourceKey: 'art',
+        title: 'Дизайн интерфейсов',
+        score: 0.61,
+    })
+    const b = article('b', {
+        sourceKey: 'cars',
+        title: 'Двигатели автомобилей',
+        score: 0.6,
+    })
+    const inputs = [a, b]
+    const reaction = (type, feedId = 'art', title = 'Дизайн приложений') => [
+        {type, snapshot: {feedId, title}},
+    ]
+    for (const kind of ['item', 'seen'])
+        assert.deepEqual(ids(inputs, reaction(kind)), ['a', 'b'])
+    assert.deepEqual(ids(inputs, reaction('source', 'art', 'Другой текст')), [
+        'b',
+        'a',
+    ])
+    assert.deepEqual(ids(inputs, reaction('topic', 'other')), ['b', 'a'])
+    const positive = rankRecommendations(
+        inputs,
+        now,
+        reaction('like', 'other', 'Производство автомобилей'),
+    )
+    assert.equal(positive.items[0], b.item)
+    assert.match(positive.reasons.get(b.item).join(' '), /«автомобилей»/)
+})

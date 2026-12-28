@@ -1,5 +1,6 @@
 import type {DomainState} from '../app/sync-types'
-import type {Item, Usefulness} from '../app/types'
+import type {Item, Usefulness, Reaction} from '../app/types'
+import {isReaction} from '../scripts/reactions.js'
 import {itemKey} from '../app/item-identity.ts'
 import type * as domain from '../scripts/domain.js'
 import {rankRecommendations, type Candidate} from './ranker.ts'
@@ -10,9 +11,18 @@ type Selectors = Pick<
 >
 
 export interface Selection {
+    preferences: ReadonlyMap<string, Reaction>
     inputs: Candidate[]
     generation?: string
     result: ReturnType<typeof rankRecommendations>
+}
+
+export function currentReactions(state: DomainState) {
+    const preferences = new Map<string, Reaction>()
+    for (const event of state.modelState?.interactionLog || []) {
+        if (isReaction(event.type)) preferences.set(event.itemKey, event.type)
+    }
+    return preferences
 }
 
 // Freeze order between refreshes, even when scrolling marks articles read.
@@ -24,6 +34,7 @@ export function selectRecommendations(
     state: DomainState,
     api: Selectors,
     now: number,
+    preferences = currentReactions(state),
 ): Selection {
     const feeds = new Map(
         state.folders.flatMap((folder) =>
@@ -32,6 +43,10 @@ export function selectRecommendations(
     )
     if (
         previous &&
+        previous.preferences.size === preferences.size &&
+        [...preferences].every(
+            ([key, value]) => previous.preferences.get(key) === value,
+        ) &&
         previous.generation === state.predictionGeneration &&
         previous.inputs.length === items.length &&
         previous.inputs.every((input, i) => {
@@ -60,10 +75,13 @@ export function selectRecommendations(
             sourceKey: feed?.url || item.feedId,
             score: prediction.score,
             samples: prediction.samples,
+            titleTerm: prediction.titleTerm,
+            liked: preferences.get(key) === 'like',
         }
     })
     return {
         inputs,
+        preferences,
         generation: state.predictionGeneration,
         result: rankRecommendations(
             inputs,

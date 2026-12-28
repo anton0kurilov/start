@@ -1,6 +1,8 @@
 <script lang="ts">
-    import {onMount, untrack} from 'svelte'
+    import {onMount, untrack, setContext} from 'svelte'
     import {createAppController} from './app/controller'
+    import type {FeedbackActions} from './app/feedback'
+    import Feedback from './components/feedback.svelte'
     import FeedBoard from './components/feed-board.svelte'
     import FloatingControls from './components/floating-controls.svelte'
     import SettingsDialog from './components/settings/settings-dialog.svelte'
@@ -10,6 +12,11 @@
         $props()
     const controller = untrack(() => createAppController({repository, cloud}))
     const appState = controller.state
+    let feedback: Feedback
+    setContext<FeedbackActions>('feedback', {
+        explain: (card) => feedback.explain(card),
+        dismiss: (card) => feedback.dismiss(card),
+    })
     let settingsOpen = $state(false)
     let settingsMounted = $state(false)
     let createColumnOnOpen = $state(false)
@@ -77,7 +84,9 @@
             {controller}
             {settingsOpen}
             openSettings={() => openSettings()}
-        />
+        >
+            <Feedback bind:this={feedback} state={$appState} {controller} />
+        </FloatingControls>
     </div>
     {#if settingsMounted}
         <SettingsDialog

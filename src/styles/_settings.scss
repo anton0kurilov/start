@@ -41,6 +41,12 @@
             display: none;
         }
 
+        &--feedback {
+            color: var(--colorText);
+            border-color: var(--colorBorderHover);
+            flex-wrap: wrap;
+        }
+
         &-text {
             min-width: 0;
             flex: 1;

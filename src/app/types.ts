@@ -1,3 +1,6 @@
+import type {reactions} from '../scripts/reactions.js'
+
+export type Reaction = (typeof reactions)[number]
 export interface Feed {
     id: string
     name: string
@@ -23,6 +26,7 @@ export interface Usefulness {
     title: string
     percentage?: number | null
     samples?: number
+    titleTerm?: string
 }
 export interface Item {
     description?: string
@@ -40,6 +44,8 @@ export interface Card extends Item {
     dismissed: boolean
     favorite: boolean
     usefulness: Usefulness
+    reaction?: Reaction
+    reasons?: string[]
 }
 export interface Column {
     key: string
@@ -53,6 +59,8 @@ export interface Column {
 export interface AppViewState {
     sync?: import('./sync-types').SyncStatus
     persistenceError?: string
+    reactions: ReadonlyMap<string, Reaction>
+    feedbackGeneration?: string
     predictionHistory?: 'loading' | 'ready' | 'error'
     semantics?: {status: string; loaded: number; total: number}
     folders: Folder[]

@@ -956,7 +956,7 @@ test('getFeedItemUsefulness prioritizes dismiss over a prior click', async () =>
         link: 'https://example.com/conflict',
     })
 
-    assert.equal(usefulness.label, 'скрыл')
+    assert.equal(usefulness.label, 'Неинтересно')
     assert.equal(usefulness.tone, 'low')
     assert.equal(usefulness.percentage, 0)
 })

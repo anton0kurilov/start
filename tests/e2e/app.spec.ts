@@ -168,18 +168,16 @@ test('opening and dismissing sync duplicates without changing reading position',
             (event: {type: string}) => event.type === 'click',
         ),
     ).toHaveLength(2)
-    await copies.first().getByRole('button').click()
-    await expect(copies.first().getByRole('button')).toHaveAttribute(
-        'aria-pressed',
-        'true',
-    )
-    await expect(copies.last().getByRole('button')).toHaveAttribute(
-        'aria-pressed',
-        'true',
-    )
+    await copies.first().locator('[data-action=dismiss-feed-item]').click()
+    await expect(
+        copies.first().locator('[data-action=dismiss-feed-item]'),
+    ).toHaveAttribute('aria-pressed', 'true')
+    await expect(
+        copies.last().locator('[data-action=dismiss-feed-item]'),
+    ).toHaveAttribute('aria-pressed', 'true')
     await expect(copies.first()).toHaveClass(/--visited/)
     await expect(copies.first().locator('.feed__item-utility')).toContainText(
-        'скрыл',
+        'Неинтересно',
     )
 })
 
@@ -738,7 +736,7 @@ test('cold recommendations group duplicates and preserve reading order until ref
     await expect(cards.first()).toHaveAttribute('data-item-key', key(0))
     await page.locator('[data-action="refresh"]').click()
     await expect(cards.first()).toHaveAttribute('data-item-key', key(3))
-    await cards.first().getByRole('button').click()
+    await cards.first().getByRole('button', {name: 'Неинтересно'}).click()
     await expect(cards).toHaveCount(38)
     await expect(picks.locator('[data-item-key="' + key(3) + '"]')).toHaveCount(
         0,
