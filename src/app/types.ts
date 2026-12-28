@@ -47,6 +47,7 @@ export interface Card extends Item {
     usefulness: Usefulness
     reaction?: Reaction
     reasons?: string[]
+    related?: Card[]
 }
 export interface Column {
     key: string
@@ -55,6 +56,7 @@ export interface Column {
     recommended: boolean
     learning?: boolean
     newRecommendations?: number
+    updateAvailable?: boolean
     cards: Card[]
     hasFeeds: boolean
     errors: {id: string; name: string; message: string}[]
@@ -81,7 +83,12 @@ export interface AppViewState {
     feedbackGeneration?: string
     trainingFailed?: boolean
     predictionHistory?: 'loading' | 'ready' | 'error'
-    semantics?: {status: string; loaded: number; total: number}
+    semantics?: {
+        status: string
+        loaded: number
+        total: number
+        check?: import('../learning/semantic-check').SemanticCheck
+    }
     folders: Folder[]
     settings: Settings
     columns: Column[]

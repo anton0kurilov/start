@@ -301,6 +301,39 @@
         text-wrap: pretty;
     }
 
+    &-related {
+        min-width: 0;
+        margin-bottom: var(--space4);
+        font-size: var(--fontSizeSm);
+        line-height: var(--lineHeightRelaxed);
+
+        summary {
+            width: fit-content;
+            color: var(--colorAccent);
+            cursor: pointer;
+        }
+
+        a {
+            display: grid;
+            gap: var(--space2);
+            margin-top: var(--space4);
+            padding-top: var(--space4);
+            border-top: var(--borderWidth) solid var(--colorBorder);
+            color: var(--colorText);
+            text-decoration: none;
+            overflow-wrap: anywhere;
+
+            &.visited {
+                color: var(--colorAccent);
+            }
+        }
+
+        summary:hover,
+        a:hover {
+            text-decoration: underline;
+        }
+    }
+
     &-time {
         color: var(--colorAccent);
         font-size: var(--fontSizeSm);

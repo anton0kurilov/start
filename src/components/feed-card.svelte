@@ -35,12 +35,34 @@
             now - card.date.getTime() >= 0 &&
             now - card.date.getTime() <= 1800000,
     )
-    function open(event: MouseEvent) {
-        if (!href) event.preventDefault()
+    const more = $derived.by(() => {
+        const others = card.related ?? []
+        const count = others.length
+        if (!count) return ''
+        const separate =
+            new Set([card, ...others].map((item) => item.feedId)).size ===
+            count + 1
+        const form = new Intl.PluralRules('ru').select(count)
+        const words = separate
+            ? ['источник', 'источника', 'источников']
+            : ['публикация', 'публикации', 'публикаций']
+        return `Ещё ${count} ${words[form === 'one' ? 0 : form === 'few' ? 1 : 2]}`
+    })
+    function open(event: MouseEvent, target: Card = card) {
+        if (!normalizeHttpUrl(target.link)) event.preventDefault()
         else if (event.type !== 'auxclick' || event.button === 1)
-            controller.open(card, presentation(element))
+            controller.open(target, presentation(element))
     }
     const impressions = getContext<ImpressionTracker>('impressions')
+    function trackRelated(node: HTMLElement, item: Card) {
+        const destroy = impressions.observe(node, () => item)
+        return {
+            destroy,
+            update(next: Card) {
+                item = next
+            },
+        }
+    }
     onMount(() => (href ? impressions.observe(element, () => card) : undefined))
 </script>
 
@@ -67,6 +89,30 @@
         <div class="feed__item-source">{card.source || 'Источник'}</div>
         <div class="feed__item-title">{card.title || 'Без заголовка'}</div>
     </a>
+    {#if card.related?.length}
+        <details class="feed__item-related">
+            <summary>{more}</summary>
+            {#each card.related as other (other.itemKey)}
+                {@const link = normalizeHttpUrl(other.link)}
+                {#if link}
+                    <a
+                        href={link}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class:visited={other.visited}
+                        use:trackRelated={other}
+                        onclick={(event) => open(event, other)}
+                        onauxclick={(event) => open(event, other)}
+                    >
+                        <span class="feed__item-source"
+                            >{other.source || 'Источник'}</span
+                        >
+                        {other.title || 'Без заголовка'}
+                    </a>
+                {/if}
+            {/each}
+        </details>
+    {/if}
     <div class="feed__item-meta">
         <div
             class="feed__item-time"

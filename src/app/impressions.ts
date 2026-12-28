@@ -11,7 +11,11 @@ export function presentation(element: HTMLElement) {
             column?.getAttribute('data-column-key') === 'recommended'
                 ? 'recommended'
                 : 'folder',
-        position: siblings ? Array.from(siblings).indexOf(element) : null,
+        position: siblings
+            ? Array.from(siblings).indexOf(
+                  element.closest?.('.feed__item') ?? element,
+              )
+            : null,
     }
 }
 

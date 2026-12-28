@@ -279,3 +279,123 @@ test('reading sessions retain removed stories and reasons and count only distinc
     assert.deepEqual(switched.displayed.items, [c])
     assert.deepEqual(switched.pending, [])
 })
+
+test('event grouping keeps distinct sources and guards numbers, product names, dates and action even for identical vectors', () => {
+    const post = (id, title, options = {}) =>
+        article(id, {sourceKey: id, title, vector: [1, 0], ...options})
+    const lead = post('a', 'Apple представила новый смартфон iPhone 17', {
+        favorite: true,
+    })
+    const related = post('b', 'Apple показала смартфон iPhone 17', {
+        visited: true,
+    })
+    const paraphrase = post('c', 'Apple анонсировала флагман iPhone 17')
+    const other = [
+        post('d', 'Apple представила новый смартфон iPhone 17 Pro'),
+        post('e', 'Apple представила новый смартфон iPhone 18'),
+        post('f', 'Apple представила новый планшет iPad 17'),
+        post('g', 'Apple начала продажи смартфона iPhone 17'),
+        post('h', 'Apple не представила новый смартфон iPhone 17'),
+        post('i', lead.item.title, {age: 25}),
+        post('j', lead.item.title, {age: null}),
+    ]
+    for (const item of other)
+        assert.equal(ids([lead, item]).length, 2, item.item.title)
+    const inputs = [
+        lead,
+        related,
+        paraphrase,
+        post('k', lead.item.title, {dismissed: true}),
+        post('l', lead.item.title, {link: lead.item.link + '?utm_source=rss'}),
+    ]
+    const result = rankRecommendations(inputs, now)
+    assert.deepEqual(result.items, [lead.item])
+    assert.deepEqual(
+        new Set(result.related.get(lead.item)),
+        new Set([related.item, paraphrase.item]),
+    )
+    assert.equal(ids([lead, {...paraphrase, vector: undefined}]).length, 2)
+    assert.equal(ids([lead, {...paraphrase, vector: [0, 1]}]).length, 2)
+    assert.equal(ids([lead, {...related, vector: undefined}]).length, 1)
+    assert.deepEqual(rankRecommendations(inputs.toReversed(), now), result)
+})
+
+test('a bounded semantic signal breaks ties, explains the boost and preserves explicit preferences', () => {
+    const a = article('a'),
+        b = article('b', {lift: 1})
+    const result = rankRecommendations([a, b], now)
+    assert.deepEqual(result.items, [b.item, a.item])
+    assert.match(result.reasons.get(b.item).join(' '), /Смысловая модель/)
+    assert.deepEqual(ids([{...a, favorite: true}, b]), ['a', 'b'])
+    assert.deepEqual(ids([a, {...b, dismissed: true}]), ['a'])
+})
+
+test('regrouping keeps the displayed session and a new event lead does not inflate the counter', () => {
+    const state = {folders: [{feeds: []}], settings: {blockedTitlePhrases: []}}
+    const api = {
+        getFeedItemUsefulness: () => ({score: null}),
+        isItemVisited: () => false,
+        isItemDismissed: () => false,
+    }
+    const a = article('a', {
+        title: 'Apple представила смартфон iPhone 17',
+        sourceKey: 'a',
+    }).item
+    const b = article('b', {
+        title: 'Apple показала флагман iPhone 17',
+        sourceKey: 'b',
+    }).item
+    const c = article('c', {
+        title: 'Apple представила смартфон iPhone 17',
+        sourceKey: 'c',
+        age: 1,
+    }).item
+    const signals = () => ({vector: [1, 0]})
+    const select = (previous, items, model) =>
+        selectRecommendations(
+            previous,
+            items,
+            state,
+            api,
+            now,
+            undefined,
+            model,
+        )
+    const initial = select(undefined, [a, b])
+    const session = readingSession(undefined, initial, state)
+    const next = select(initial, [a, b], signals)
+    const updated = readingSession(session, next, state)
+    assert.equal(updated.displayed.items.length, 2)
+    assert.equal(updated.updateAvailable, true)
+    assert.deepEqual(updated.pending, [])
+    const single = readingSession(undefined, select(undefined, [c]), state)
+    const newLead = readingSession(single, select(undefined, [a, c]), state)
+    assert.deepEqual(newLead.pending, [])
+    assert.ok(newLead.updateAvailable)
+})
+
+test('semantic ranking offers a new order without moving the current cards or inventing new stories', () => {
+    const state = {folders: [{feeds: []}], settings: {blockedTitlePhrases: []}}
+    const api = {
+        getFeedItemUsefulness: () => ({score: null}),
+        isItemVisited: () => false,
+        isItemDismissed: () => false,
+    }
+    const items = [article('a').item, article('b').item]
+    const initial = selectRecommendations(undefined, items, state, api, now)
+    const session = readingSession(undefined, initial, state)
+    const next = selectRecommendations(
+        initial,
+        items,
+        state,
+        api,
+        now,
+        undefined,
+        (item) => ({lift: item.id === 'b' ? 0.4 : 0}),
+    )
+    const updated = readingSession(session, next, state)
+    assert.equal(updated.updateAvailable, true)
+    assert.deepEqual(updated.pending, [])
+    assert.deepEqual(updated.displayed.items, items)
+    assert.deepEqual(updated.latest.result.items, items.toReversed())
+})

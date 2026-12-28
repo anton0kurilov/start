@@ -1,3 +1,4 @@
+import {eventSignature, sameEvent} from './events.ts'
 import {extractTitleTokens} from '../scripts/model-state.js'
 import type {Item} from '../app/types'
 import {MAX_ITEMS_PER_FOLDER} from '../scripts/constants.js'
@@ -13,6 +14,8 @@ export interface Candidate {
     samples?: number
     titleTerm?: string
     liked?: boolean
+    vector?: readonly number[]
+    lift?: number
 }
 
 interface Interaction {
@@ -114,7 +117,9 @@ function scoreCandidate(
     const confidence =
         score === null ? 0 : Math.min(1, samples / fullConfidenceSamples)
     const interest = prior + confidence * ((score ?? prior) - prior)
+    const semantic = 0.07 * Math.min(1, Math.max(-1, candidate.lift ?? 0))
     const base =
+        semantic +
         weights.interest * interest +
         weights.freshness * freshness +
         weights.favorite * Number(favorite) +
@@ -127,6 +132,10 @@ function scoreCandidate(
     else if (topic > 0)
         reasons.push(
             `Вы просили больше похожего. В заголовках совпало слово «${matching[0]}».`,
+        )
+    if (semantic > 0)
+        reasons.push(
+            'Смысловая модель повысила оценку по вашей истории чтения.',
         )
     if (favorite && !sourcePenalty) reasons.push('Источник в избранном.')
     if (balance > 0 && confidence < 1 && !sourcePenalty)
@@ -143,7 +152,15 @@ function scoreCandidate(
         reasons.push(
             'Публикация попала в подборку в первые сутки после выхода.',
         )
-    return {...candidate, base, published, words, title, reasons}
+    return {
+        ...candidate,
+        event: eventSignature(item),
+        base,
+        published,
+        words,
+        title,
+        reasons,
+    }
 }
 
 type Scored = ReturnType<typeof scoreCandidate>
@@ -181,20 +198,9 @@ function uniqueArticles(
         if (!previous || compareCopies(entry, previous) < 0)
             byLink.set(key, entry)
     }
-    // Only collapse descriptive, matching headlines within one day.
-    const byTitle = new Map<string, number[]>()
     return [...byLink.values()]
+        .filter((entry) => !entry.dismissed)
         .sort(compareCopies)
-        .filter(({title, words, published, dismissed}) => {
-            if (words.length >= 5 && published) {
-                const times = byTitle.get(title) || []
-                if (times.some((time) => Math.abs(time - published) <= day))
-                    return false
-                times.push(published)
-                byTitle.set(title, times)
-            }
-            return !dismissed
-        })
 }
 
 export function rankRecommendations(
@@ -204,10 +210,12 @@ export function rankRecommendations(
 ) {
     const articles = uniqueArticles(candidates, now, history)
     const selected: Scored[] = []
+    const related = new Map<Item, Item[]>()
+    const remaining = new Set(articles)
     const counts = new Map<string, number>()
     const seen = new Set<string>()
     for (const visited of [false, true]) {
-        const pool = articles.filter((entry) => entry.visited === visited)
+        let pool = [...remaining].filter((entry) => entry.visited === visited)
         while (pool.length && selected.length < MAX_ITEMS_PER_FOLDER) {
             const last = selected.at(-1)?.sourceKey
             const repeated =
@@ -234,6 +242,17 @@ export function rankRecommendations(
                 }
             }
             const [next] = pool.splice(best, 1)
+            remaining.delete(next)
+            const alternatives: Item[] = []
+            for (const other of remaining) {
+                if (!sameEvent(next, other)) continue
+                remaining.delete(other)
+                alternatives.push(other.item)
+            }
+            if (alternatives.length) {
+                related.set(next.item, alternatives)
+                pool = pool.filter((entry) => remaining.has(entry))
+            }
             const newTerm = extractTitleTokens(next.title).find(
                 (term) => !seen.has(term) && next.words.includes(term),
             )
@@ -255,12 +274,16 @@ export function rankRecommendations(
         }
     }
     return {
+        related,
+        semanticRanking: selected.some((entry) => entry.lift !== undefined),
         reasons: new Map(
             selected.map((entry) => [entry.item, entry.reasons.slice(0, 3)]),
         ),
         items: selected.map((entry) => entry.item),
         learning:
             selected.length > 0 &&
-            selected.every((entry) => entry.score === null),
+            selected.every(
+                (entry) => entry.score === null && entry.lift === undefined,
+            ),
     }
 }

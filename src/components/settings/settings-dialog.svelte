@@ -33,6 +33,7 @@
         {id: 'sync', label: 'Синхронизация'},
     ] as const
     type Section = (typeof sections)[number]['id']
+    const check = $derived(view.semantics?.check)
     const semanticStatus = $derived.by(() => {
         switch (view.semantics?.status) {
             case 'ready':
@@ -389,8 +390,10 @@
                                 >
                             </div>
                             <p class="settings__note">
-                                Новый прогноз проверяется на устройстве и пока
-                                не влияет на подборку.
+                                Модель помогает объединять новости об одном
+                                событии. Она влияет на порядок рекомендаций,
+                                только если точнее предсказывает, какие статьи
+                                вы откроете.
                             </p>
                         </div>
                         {#if ['checking', 'downloading', 'preparing'].includes(view.semantics?.status || '')}
@@ -405,8 +408,22 @@
                             >
                         {:else if view.semantics?.status === 'ready'}
                             <p class="settings__note" role="status">
-                                Локальная обработка включена. Оценки проверяются
-                                на последующих показах публикаций.
+                                Локальная обработка включена.
+                                {#if check?.passed}
+                                    Прогноз прошёл проверку и учитывается в
+                                    новых подборках.
+                                {:else if check?.enough}
+                                    Преимущество прогноза пока не подтверждено.
+                                    Порядок задаёт базовая модель.
+                                {:else if check}
+                                    Сравниваем прогнозы. Для проверки нужно от {check.minimumPairs}
+                                    показов и {check.minimumClicks} открытий за {check.minimumDays}
+                                    или больше дней. Сейчас показов — {check.count},
+                                    открытий — {check.clicks}, дней — {check.days}.
+                                {:else}
+                                    Для проверки прогноза собираем историю
+                                    чтения. Порядок задаёт базовая модель.
+                                {/if}
                             </p>
                             <Button
                                 onclick={() => controller.disableSemantics()}

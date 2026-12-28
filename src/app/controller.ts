@@ -1,3 +1,4 @@
+import type {Trial} from '../learning/semantic-check.ts'
 import {captureSignal} from '../learning/signals.ts'
 import {createLearning} from '../learning/coordinator.ts'
 import {saveModel} from '../learning/cache.ts'
@@ -78,7 +79,9 @@ export function createAppController({
         loaded: 0,
         total: SEMANTIC_DOWNLOAD_BYTES,
     }
-    let shadowPreparing = false
+    let shadowPreparing: typeof shadow
+    let vectorJob = 0
+    let signals: Selection['signals']
     let lastSemanticProgress = 0
     let trainingFailed = false
     const learning =
@@ -205,27 +208,44 @@ export function createAppController({
                 api,
                 timestamp,
                 reactions,
+                signals,
             )
             if (!session || session.displayed.items.length || !feeds.busy)
                 session = readingSession(session, selection, state)
-            const {reasons, items, learning: learningNotice} = session.displayed
+            const {
+                reasons,
+                items,
+                related,
+                learning: learningNotice,
+            } = session.displayed
             columns.unshift({
                 key: 'recommended',
                 title: 'Рекомендуемое',
                 loading: feeds.busy || warmingUp,
                 recommended: true,
+                updateAvailable: session.updateAvailable,
                 newRecommendations: session.pending.filter(
                     (item) => !api.isItemVisited(itemKey(item)),
                 ).length,
                 hasFeeds: folders.some((folder) => folder.feeds.length),
                 errors: [],
                 learning: learningNotice,
-                cards: items
-                    .filter((item) => !api.isItemDismissed(itemKey(item)))
-                    .map((item) => ({
-                        ...card(item),
-                        reasons: reasons.get(item),
-                    })),
+                cards: items.flatMap((item) => {
+                    const [lead, ...others] = [
+                        item,
+                        ...(related.get(item) ?? []),
+                    ].filter((other) => !api.isItemDismissed(itemKey(other)))
+                    if (!lead) return []
+                    return [
+                        {
+                            ...card(lead),
+                            reasons: reasons.get(lead) ?? [
+                                'Другой источник об этом же событии.',
+                            ],
+                            related: others.map(card),
+                        },
+                    ]
+                }),
             })
         } else session = selection = undefined
         return {
@@ -235,7 +255,7 @@ export function createAppController({
             sync: syncState,
             predictionHistory,
             trainingFailed,
-            semantics: {...semanticState},
+            semantics: {...semanticState, check: shadow?.check},
             folders,
             settings: {
                 ...state.settings,
@@ -343,6 +363,14 @@ export function createAppController({
             cancelRequests()
             trainingFailed = false
             shadow?.reset()
+            signals = undefined
+            void repository.database
+                .setMetadata(trialKey(), null)
+                .catch(() => {})
+        }
+        if (shadow && !next.settings.semanticEnabled) {
+            stopShadow()
+            semantics?.stop()
         }
         api.hydrateState(next)
         learning?.prepare()
@@ -419,44 +447,89 @@ export function createAppController({
     function pageHidden() {
         return host?.document.visibilityState === 'hidden'
     }
+    function updateSignals() {
+        const target = shadow
+        signals = target ? (item, time) => target.signal(item, time) : undefined
+        publish()
+    }
+    function stopShadow() {
+        shadow?.dispose()
+        shadow = undefined
+        if (signals) {
+            signals = undefined
+            session = selection = undefined
+        }
+    }
     async function prepareShadowItems() {
         const current = generation
         const target = shadow
         if (!target || pageHidden()) return
+        const job = ++vectorJob
+        let changed = false
         try {
-            for (const folder of view.folders) {
-                for (const item of api.getFolderItems(folder) as Item[]) {
-                    if (
-                        disposed ||
-                        current !== generation ||
-                        target !== shadow ||
-                        pageHidden()
-                    )
-                        return
-                    await target.prepareItem({
-                        ...item,
-                        publishedAt: item.date?.toISOString() || null,
-                    })
-                }
+            const items = view.folders
+                .flatMap((folder) => api.getFolderItems(folder) as Item[])
+                .sort(
+                    (a, b) =>
+                        (b.date?.getTime() ?? 0) - (a.date?.getTime() ?? 0),
+                )
+                .slice(0, 400)
+            for (const item of items) {
+                if (
+                    disposed ||
+                    current !== generation ||
+                    job !== vectorJob ||
+                    target !== shadow ||
+                    pageHidden()
+                )
+                    return
+                if (target.hasVector(item)) continue
+                if (await target.prepareItem(item)) changed = true
             }
-        } catch {
-            /* Optional shadow features never interrupt reading. */
+        } finally {
+            if (
+                changed &&
+                !disposed &&
+                current === generation &&
+                target === shadow
+            )
+                updateSignals()
         }
     }
     async function refreshShadow() {
-        if (!shadow || !predictions || shadowPreparing || pageHidden()) return
-        shadowPreparing = true
+        if (
+            !shadow ||
+            !predictions ||
+            shadowPreparing === shadow ||
+            pageHidden()
+        )
+            return
         const target = shadow
+        const current = generation
+        shadowPreparing = target
         try {
             const data = await predictions.exportData()
-            if (target !== shadow || disposed) return
+            if (target !== shadow || disposed || current !== generation) return
+            const before = target.check
             await target.prepare(data.observations, now())
-            if (target === shadow) void prepareShadowItems()
+            if (target !== shadow || disposed || current !== generation) return
+            if (!signals || !!before?.passed !== !!target.check?.passed)
+                updateSignals()
+            else if (before !== target.check) publish()
+            void prepareShadowItems()
         } catch {
-            /* Persistence has its own visible error status. */
+            // A missing history must never grant or prolong approval.
+            if (target === shadow && current === generation && !disposed) {
+                target.reset()
+                updateSignals()
+                void prepareShadowItems()
+            }
         } finally {
-            shadowPreparing = false
+            if (shadowPreparing === target) shadowPreparing = undefined
         }
+    }
+    function trialKey() {
+        return 'semantic-trial:' + repository?.profile.key
     }
     async function enableSemantics() {
         if (!semantics || disposed) return
@@ -474,14 +547,31 @@ export function createAppController({
             else api.setSemanticEnabled(true)
             const {createShadowPredictions} =
                 await import('./shadow-predictions.ts')
+            const stored = await repository?.database
+                .getMetadata<{generation: string; trial: Trial}>(trialKey())
+                .catch(() => undefined)
             if (
                 disposed ||
                 current !== generation ||
                 semantics.status !== 'ready'
             )
                 return
-            shadow?.dispose()
+            stopShadow()
             shadow = createShadowPredictions({
+                initialTrial:
+                    stored &&
+                    stored.generation === repository?.profile.generation
+                        ? stored.trial
+                        : undefined,
+                saveTrial(trial) {
+                    if (repository)
+                        void repository.database
+                            .setMetadata(trialKey(), {
+                                generation: repository.profile.generation,
+                                trial,
+                            })
+                            .catch(() => {})
+                },
                 embed: (text) => semantics!.embed(text),
             })
             await refreshShadow()
@@ -491,8 +581,7 @@ export function createAppController({
         }
     }
     function restartPredictions() {
-        shadow?.dispose()
-        shadow = undefined
+        stopShadow()
         semantics?.stop()
         try {
             if (predictions) predictions.start(api.ensurePredictionGeneration())
@@ -505,6 +594,7 @@ export function createAppController({
         if (!host || disposed || clock) return
         semantics = createSemantics({
             onStatus(status) {
+                if (status === 'error') stopShadow()
                 semanticState = {...semanticState, status}
                 publish()
             },
@@ -919,8 +1009,7 @@ export function createAppController({
         },
         enableSemantics,
         async disableSemantics() {
-            shadow?.dispose()
-            shadow = undefined
+            stopShadow()
             semantics?.stop()
             if (repository)
                 await repository.updateLocal({semanticEnabled: false})
@@ -928,11 +1017,11 @@ export function createAppController({
             publish()
         },
         async clearSemanticFiles() {
-            shadow?.dispose()
-            shadow = undefined
+            stopShadow()
             if (repository)
                 await repository.updateLocal({semanticEnabled: false})
             else api.setSemanticEnabled(false)
+            await repository?.database.setMetadata(trialKey(), null)
             await semantics?.clearCache()
             semanticState = {
                 ...semanticState,
@@ -981,6 +1070,7 @@ export function createAppController({
                 predictionData: {
                     ...predictionData,
                     evaluation,
+                    semanticCheck: shadow?.check ?? null,
                     ...(evaluationError ? {evaluationError} : {}),
                 },
             }

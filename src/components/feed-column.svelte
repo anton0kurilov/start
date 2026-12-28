@@ -23,8 +23,9 @@
     let reading: ReturnType<typeof createReadingPosition> | undefined
     let newItems = $state(false)
     const pending = $derived(column.newRecommendations ?? 0)
+    const canUpdate = $derived(!!pending || !!column.updateAvailable)
     const notice = $derived.by(() => {
-        if (!pending) return 'Новые материалы'
+        if (!pending) return 'Обновить подборку'
         const form = new Intl.PluralRules('ru').select(pending)
         if (form === 'one') return pending + ' новая рекомендация'
         if (form === 'few') return pending + ' новые рекомендации'
@@ -80,7 +81,7 @@
 >
     <Button
         class="columns__new-items-notice"
-        hidden={!newItems || !!pending}
+        hidden={!newItems || canUpdate}
         aria-live="polite"
         aria-label="Новые материалы сверху. Перейти к началу колонки"
         data-action="scroll-new-items-to-top"
@@ -98,18 +99,20 @@
                     type="button"
                     aria-label={pending
                         ? notice + '. Показать новую подборку'
-                        : `К началу колонки «${column.title}»`}
+                        : canUpdate
+                          ? notice
+                          : `К началу колонки «${column.title}»`}
                     onclick={() => {
                         reading?.toTop()
-                        if (pending) controller.acceptRecommendations()
+                        if (canUpdate) controller.acceptRecommendations()
                     }}
                     >{#if column.recommended}<Icon
                             name="recommended"
                             class="columns__title-icon"
                         />{/if}<span
                         class="columns__title-label"
-                        class:columns__title-label--pending={!!pending}
-                        >{column.title}{#if pending}<span
+                        class:columns__title-label--pending={canUpdate}
+                        >{column.title}{#if canUpdate}<span
                                 class="columns__new-picks"
                                 aria-live="polite">↑ {notice}</span
                             >{/if}</span

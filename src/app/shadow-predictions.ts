@@ -1,4 +1,13 @@
 import {
+    checkTrial,
+    createTrial,
+    validTrial,
+    encoderId,
+    day as DAY,
+    type Trial,
+    type SemanticCheck,
+} from '../learning/semantic-check.ts'
+import {
     buildClickFeatures,
     predictClickProbability,
 } from '../scripts/click-model.js'
@@ -36,13 +45,11 @@ type TrainingWorker = Pick<
     Worker,
     'postMessage' | 'terminate' | 'onmessage' | 'onerror'
 >
-const DAY = 24 * 60 * 60 * 1000
-
-// Candidates only: these probabilities are logged before outcomes, never
-// advertised as calibrated or published to the recommendation UI.
 export function createShadowPredictions({
     embed,
-    encoderVersion = 'rubert-tiny-cls-q8-1d6a20cc',
+    encoderVersion = encoderId,
+    initialTrial,
+    saveTrial,
     createWorker = () =>
         new Worker(new URL('./click-worker.ts', import.meta.url), {
             type: 'module',
@@ -50,6 +57,8 @@ export function createShadowPredictions({
 }: {
     embed: (text: string) => Promise<number[]>
     encoderVersion?: string
+    initialTrial?: Trial
+    saveTrial?: (trial: Trial) => void
     createWorker?: () => TrainingWorker
 }) {
     let disposed = false
@@ -61,6 +70,8 @@ export function createShadowPredictions({
         a1: null,
         b: null,
     }
+    let trial: Trial | undefined = initialTrial
+    let check: SemanticCheck | undefined
     let cutoff = 0
     let trainedSignature = ''
     let bTrainingStatus = 'training-not-started'
@@ -167,12 +178,32 @@ export function createShadowPredictions({
             seen.add(identity)
             return [row]
         })
-        const rows = getEligibleClickObservations(valid, now)
+        const eligible = getEligibleClickObservations(valid, now)
             .filter(hasRecordedExposure)
             .filter((row) => row.firstShownAt >= now - 90 * DAY)
             .sort((a, b) => a.firstShownAt - b.firstShownAt)
             .slice(-10000)
-            .slice(-500)
+        if (trial && validTrial(trial, encoderVersion, now)) {
+            check = checkTrial(trial, eligible, now)
+            // Never train on the comparison window while using its results.
+            // Retry a rejected candidate with fresher data after a month.
+            if (
+                check.passed ||
+                now - trial.start < 30 * DAY ||
+                (!check.enough && now - trial.start < 90 * DAY)
+            ) {
+                heads = trial
+                cutoff = trial.cutoff
+                return
+            }
+        }
+        if (trial) {
+            trial = undefined
+            check = undefined
+            heads = {a1: null, b: null}
+            trainedSignature = ''
+        }
+        const rows = eligible.slice(-500)
         const positive = rows.filter((row) => row.outcome === 1).length
         if (positive < 5 || rows.length - positive < 5) {
             bTrainingStatus = 'training-insufficient-history'
@@ -194,7 +225,20 @@ export function createShadowPredictions({
             if (disposed || current !== epoch || job !== preparation) return
             if (embedding) b.push({...a1[index], embedding})
         }
-        const result = await train({a1, b})
+        const paired =
+            b.length >= 50 &&
+            b.filter((row) => row.outcome === 1).length >= 5 &&
+            b.filter((row) => row.outcome === 0).length >= 5
+        const result = await train({
+            a1: paired
+                ? b.map(({snapshot, context, outcome}) => ({
+                      snapshot,
+                      context,
+                      outcome,
+                  }))
+                : a1,
+            b,
+        })
         if (disposed || current !== epoch || job !== preparation) return
         if (!result || result.error) {
             bTrainingStatus = 'training-failed'
@@ -203,6 +247,16 @@ export function createShadowPredictions({
         heads = {a1: result.a1 ?? null, b: result.b ?? null}
         cutoff = Math.max(...rows.map((row) => row.deadlineAt))
         trainedSignature = result.b ? signature : ''
+        if (paired && heads.a1 && heads.b) {
+            trial = createTrial(
+                {a1: heads.a1, b: heads.b},
+                now,
+                cutoff,
+                encoderVersion,
+            )
+            check = checkTrial(trial, [], now)
+            saveTrial?.(trial)
+        }
         if (!heads.b) bTrainingStatus = 'training-insufficient-embeddings'
     }
     function bMissingReason(key: string, active: boolean) {
@@ -248,11 +302,37 @@ export function createShadowPredictions({
                 a1: heads.a1 ? `click-a1-v1@${cutoff}` : null,
                 b: heads.b ? `click-b-v1@${cutoff}` : null,
                 encoder: encoderVersion,
+                ...(trial && active ? {trial: trial.id} : {}),
                 calibration: 'unvalidated-shadow-v1',
             },
         }
     }
+    function signal(snapshot: PredictionSnapshot, now: number) {
+        const vector = vectors.get(text(snapshot))
+        if (!vector || !check?.passed || !heads.b || now < check.start)
+            return {vector}
+        // Evaluate every candidate in the same slot, independently of its rank.
+        const p = predictClickProbability(
+            heads.b,
+            buildClickFeatures(
+                snapshot,
+                {
+                    firstShownAt: now,
+                    column: 'recommended',
+                    position: 0,
+                },
+                vector,
+            ),
+        )
+        const prior = heads.b.prior
+        return {
+            vector,
+            lift: p === null ? undefined : (p - prior) / (p + prior),
+        }
+    }
     function reset() {
+        trial = undefined
+        check = undefined
         epoch++
         preparation++
         stopWorker()
@@ -265,6 +345,13 @@ export function createShadowPredictions({
         cutoff = 0
     }
     return {
+        get check() {
+            return check
+        },
+        hasVector(snapshot: PredictionSnapshot) {
+            return vectors.has(text(snapshot))
+        },
+        signal,
         prepareItem,
         prepare,
         predict,
