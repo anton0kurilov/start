@@ -113,3 +113,38 @@ test('queue shares URLs, limits parallelism and accepts new work during a refres
     await first
     assert.equal(queue.pending('extra'), false)
 })
+
+test('a failed attempt in a stale tab keeps the newest body, schedule and expiry in either write order', async (t) => {
+    const {cache, database, profile} = await setup(t)
+    const other = feedCache(database, profile)
+    const fresh = snapshot({
+        attemptedAt: now + 100,
+        checkedAt: now + 110,
+        newAt: now + 110,
+        intervalMinutes: 30,
+        items: [{...snapshot().items[0], id: 'new'}],
+    })
+    const failed = snapshot({
+        attemptedAt: now + 200,
+        error: 'HTTP 503',
+        failures: 1,
+    })
+    for (const [a, b] of [
+        [fresh, failed],
+        [failed, fresh],
+    ]) {
+        await cache.save(snapshot(), now)
+        await cache.save(a, now + 300)
+        await other.save(b, now + 301)
+        const expected = {
+            ...fresh,
+            attemptedAt: failed.attemptedAt,
+            error: failed.error,
+            failures: 1,
+        }
+        assert.deepEqual(await cache.load(urls, now + 7 * 86400000 + 109), [
+            expected,
+        ])
+        assert.deepEqual(await cache.load(urls, now + 7 * 86400000 + 110), [])
+    }
+})

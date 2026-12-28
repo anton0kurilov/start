@@ -247,6 +247,13 @@ function normalizeInteractionEvent(rawEntry) {
     const itemKey = normalizeItemKey(rawEntry.itemKey)
     const recordedAt = normalizeNonNegativeInteger(rawEntry.recordedAt)
     const snapshot = normalizeItemSnapshot(rawEntry.snapshot)
+    if (type === 'seen' && Array.isArray(rawEntry.snapshot?.seenMembers)) {
+        snapshot.seenMembers = rawEntry.snapshot.seenMembers
+            .slice(0, 128)
+            .filter(
+                (key) => typeof key === 'string' && /^[a-f0-9]{64}$/.test(key),
+            )
+    }
     if (!type || !itemKey || !recordedAt) {
         return null
     }

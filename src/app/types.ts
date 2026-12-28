@@ -87,6 +87,7 @@ export interface AppViewState {
         status: string
         loaded: number
         total: number
+        trialError?: boolean
         check?: import('../learning/semantic-check').SemanticCheck
     }
     folders: Folder[]

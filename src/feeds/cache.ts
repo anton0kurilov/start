@@ -64,6 +64,27 @@ function valid(value: FeedSnapshot, entry: Entry) {
     )
 }
 
+// A later attempt may have failed in a tab with an older copy. Pick the
+// attempt status and the successful response independently, in one transaction.
+function mergeSnapshot(stored: FeedSnapshot, incoming: FeedSnapshot) {
+    const latest =
+        stored.attemptedAt > incoming.attemptedAt ||
+        (stored.attemptedAt === incoming.attemptedAt &&
+            !stored.error &&
+            incoming.error)
+            ? stored
+            : incoming
+    const other = latest === stored ? incoming : stored
+    if (!latest.error || (latest.checkedAt ?? -1) >= (other.checkedAt ?? -1))
+        return latest
+    return {
+        ...other,
+        attemptedAt: latest.attemptedAt,
+        error: latest.error,
+        failures: latest.failures,
+    }
+}
+
 // Private metadata never goes through the sync outbox, profile export or
 // pre-import backup. The small index lets eviction avoid reading every body.
 export function feedCache(database: LocalDatabase, profile: Profile) {
@@ -76,13 +97,13 @@ export function feedCache(database: LocalDatabase, profile: Profile) {
         snapshot?: FeedSnapshot,
         restore = false,
     ) {
-        const packed = snapshot && pack(snapshot)
         return database.transaction<FeedSnapshot[]>(
             ['metadata', 'profiles'],
             'readwrite',
             (tx, result, protect) => {
                 const store = tx.objectStore('metadata')
                 const current = tx.objectStore('profiles').get(scope)
+                const body = snapshot && store.get(key(snapshot.url))
                 const index = store.get(indexKey)
                 const loaded: FeedSnapshot[] = []
                 result(loaded)
@@ -100,22 +121,26 @@ export function feedCache(database: LocalDatabase, profile: Profile) {
                             store.delete(key(entry.url))
                         } else entries.push(entry)
                     }
-                    if (snapshot && packed) {
+                    if (snapshot) {
+                        let merged = snapshot
                         const existing = entries.findIndex(
                             (row) => row.url === snapshot.url,
                         )
                         if (existing >= 0) {
                             const old = entries[existing]
-                            if (old.attemptedAt > snapshot.attemptedAt) return
+                            const stored = body?.result?.value
+                            if (valid(stored, old))
+                                merged = mergeSnapshot(stored, snapshot)
                             entries.splice(existing, 1)
                         }
+                        if (merged !== snapshot) loaded.push(merged)
+                        const packed = pack(merged)
                         const expires =
-                            (snapshot.checkedAt ?? snapshot.attemptedAt) +
-                            lifetime
+                            (merged.checkedAt ?? merged.attemptedAt) + lifetime
                         if (packed.bytes <= maxBytes && expires > now) {
                             entries.push({
                                 url: snapshot.url,
-                                attemptedAt: snapshot.attemptedAt,
+                                attemptedAt: merged.attemptedAt,
                                 expires,
                                 bytes: packed.bytes,
                             })

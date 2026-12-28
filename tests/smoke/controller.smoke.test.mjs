@@ -295,3 +295,67 @@ test('failed background maturation does not block export of saved history', asyn
         controller.dispose()
     }
 })
+
+test('manual refresh extends a partial batch and rebuilds recommendations only once', async () => {
+    const {createFeedRefresh} = await import('../../src/feeds/refresh.ts')
+    const calls = [],
+        finished = [],
+        resolve = new Map()
+    const folders = [{feeds: ['a', 'b', 'c'].map((url) => ({url}))}]
+    const feeds = createFeedRefresh({
+        api: {
+            getState: () => ({folders, settings: {autoRefreshFeeds: true}}),
+            getFeedSnapshot: () => undefined,
+            refreshAll: ({url}) =>
+                new Promise((done) => {
+                    calls.push(url)
+                    resolve.set(url, () => done({errorsCount: 0}))
+                }),
+        },
+        isOnline: () => true,
+        visible: () => true,
+        now: Date.now,
+        publish() {},
+        finished: (full) => finished.push(full),
+    })
+    const pending = feeds.automatic(new Set(['a', 'b']))
+    resolve.get('a')()
+    await new Promise((done) => setImmediate(done))
+    assert.equal(feeds.refresh(), pending)
+    assert.equal(feeds.refresh(), pending)
+    assert.deepEqual(calls, ['a', 'b', 'c'])
+    resolve.get('b')()
+    resolve.get('c')()
+    await pending
+    assert.deepEqual(finished, [true])
+})
+
+test('marking a large group uses one transaction and unique keys within the protocol limit', async () => {
+    let calls = 0
+    const app = createAppController({
+        host: null,
+        repository: {
+            subscribe: () => () => {},
+            readVersion: () => 'v1',
+            async dispatch(commands) {
+                calls++
+                assert.deepEqual(
+                    commands.map((c) => c.payload.items.length),
+                    [200, 200, 1],
+                )
+                for (const cmd of commands) {
+                    assert.equal(cmd.type, 'read.set')
+                    assert.equal(cmd.payload.origin, 'manual')
+                    assert.equal(cmd.payload.value, false)
+                }
+            },
+        },
+    })
+    await app.read(
+        [...Array.from({length: 401}, (_, i) => String(i)), '0'],
+        false,
+    )
+    assert.equal(calls, 1)
+    assert.equal(get(app.state).persistenceError, '')
+    app.dispose()
+})

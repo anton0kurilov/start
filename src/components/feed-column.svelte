@@ -35,8 +35,11 @@
     const errorsKey = $derived(
         column.errors.map((e) => `${e.id}:${e.name}:${e.message}`).join('|'),
     )
+    const stories = $derived(
+        column.cards.flatMap((card) => [card, ...(card.related ?? [])]),
+    )
     const allRead = $derived(
-        !!column.cards.length && column.cards.every((card) => card.visited),
+        !!stories.length && stories.every((card) => card.visited),
     )
     $effect(() => {
         if (!errorsKey) dismissedErrors = ''
@@ -130,7 +133,7 @@
                     : 'Отметить публикации как прочитанные'}
                 onclick={() =>
                     controller.read(
-                        column.cards.map((c) => c.itemKey),
+                        stories.map((c) => c.itemKey),
                         !allRead,
                     )}
             />

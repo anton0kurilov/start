@@ -1,4 +1,6 @@
+import {loadTrial, claimTrial, clearTrial} from '../learning/semantic-trial.ts'
 import type {Trial} from '../learning/semantic-check.ts'
+import {articleKey, eventMember} from '../recommendations/ranker.ts'
 import {captureSignal} from '../learning/signals.ts'
 import {createLearning} from '../learning/coordinator.ts'
 import {saveModel} from '../learning/cache.ts'
@@ -74,7 +76,10 @@ export function createAppController({
     let predictions: ReturnType<typeof createPredictions> | undefined
     let semantics: ReturnType<typeof createSemantics> | undefined
     let shadow: ReturnType<typeof createShadowPredictions> | undefined
+    let activeTrial: Trial | undefined
+    let semanticRun = 0
     let semanticState = {
+        trialError: false,
         status: 'off',
         loaded: 0,
         total: SEMANTIC_DOWNLOAD_BYTES,
@@ -218,6 +223,7 @@ export function createAppController({
                 related,
                 learning: learningNotice,
             } = session.displayed
+            const hiddenEvents = selection.result.hiddenEvents
             columns.unshift({
                 key: 'recommended',
                 title: 'Рекомендуемое',
@@ -231,10 +237,19 @@ export function createAppController({
                 errors: [],
                 learning: learningNotice,
                 cards: items.flatMap((item) => {
-                    const [lead, ...others] = [
-                        item,
-                        ...(related.get(item) ?? []),
-                    ].filter((other) => !api.isItemDismissed(itemKey(other)))
+                    const group = [item, ...(related.get(item) ?? [])]
+                    if (
+                        group.some(
+                            (other) => reactions.get(itemKey(other)) === 'seen',
+                        )
+                    )
+                        return []
+                    const [lead, ...others] = group.filter(
+                        (other) =>
+                            !api.isItemDismissed(itemKey(other)) &&
+                            (!hiddenEvents.size ||
+                                !hiddenEvents.has(articleKey(other.link))),
+                    )
                     if (!lead) return []
                     return [
                         {
@@ -308,19 +323,18 @@ export function createAppController({
         context: PredictionContext,
     ): ClickForecast {
         const result = shadow?.predict(snapshot, context)
-        if (
-            result &&
-            (result.predictions.b !== null || semantics?.status !== 'error')
-        )
-            return result
+        if (result && !semanticState.trialError) return result
         const bMissingReason = !api.getState().settings.semanticEnabled
             ? 'semantic-disabled'
             : semantics?.status === 'error'
               ? 'encoder-error'
               : 'encoder-not-ready'
         return {
-            predictions: {a1: null, b: null, ...result?.predictions},
-            versions: result?.versions || {},
+            predictions: {a1: null, b: null},
+            versions:
+                activeTrial && bMissingReason !== 'semantic-disabled'
+                    ? {trial: activeTrial.id, encoder: activeTrial.encoder}
+                    : {},
             bMissingReason,
         }
     }
@@ -363,10 +377,12 @@ export function createAppController({
             cancelRequests()
             trainingFailed = false
             shadow?.reset()
+            activeTrial = undefined
+            semanticState.trialError = false
             signals = undefined
-            void repository.database
-                .setMetadata(trialKey(), null)
-                .catch(() => {})
+            void clearTrial(repository.database, repository.profile).catch(
+                () => {},
+            )
         }
         if (shadow && !next.settings.semanticEnabled) {
             stopShadow()
@@ -452,13 +468,17 @@ export function createAppController({
         signals = target ? (item, time) => target.signal(item, time) : undefined
         publish()
     }
-    function stopShadow() {
+    function stopShadow(preserveSession = false) {
+        semanticRun++
         shadow?.dispose()
         shadow = undefined
-        if (signals) {
-            signals = undefined
-            session = selection = undefined
+        if (!preserveSession) {
+            activeTrial = undefined
+            semanticState.trialError = false
+            if (signals) session = undefined
         }
+        signals = undefined
+        selection = undefined
     }
     async function prepareShadowItems() {
         const current = generation
@@ -511,9 +531,16 @@ export function createAppController({
             const data = await predictions.exportData()
             if (target !== shadow || disposed || current !== generation) return
             const before = target.check
+            const recovering = semanticState.trialError
             await target.prepare(data.observations, now())
             if (target !== shadow || disposed || current !== generation) return
-            if (!signals || !!before?.passed !== !!target.check?.passed)
+            activeTrial = target.trial
+            semanticState.trialError = false
+            if (
+                recovering ||
+                !signals ||
+                !!before?.passed !== !!target.check?.passed
+            )
                 updateSignals()
             else if (before !== target.check) publish()
             void prepareShadowItems()
@@ -521,6 +548,7 @@ export function createAppController({
             // A missing history must never grant or prolong approval.
             if (target === shadow && current === generation && !disposed) {
                 target.reset()
+                semanticState.trialError = true
                 updateSignals()
                 void prepareShadowItems()
             }
@@ -528,17 +556,27 @@ export function createAppController({
             if (shadowPreparing === target) shadowPreparing = undefined
         }
     }
-    function trialKey() {
-        return 'semantic-trial:' + repository?.profile.key
-    }
     async function enableSemantics() {
         if (!semantics || disposed) return
         const current = generation
+        const run = ++semanticRun
         try {
+            if (repository) {
+                // Account for qualified views while the encoder loads or fails.
+                const stored = await loadTrial(
+                    repository.database,
+                    repository.profile,
+                    now(),
+                ).catch(() => undefined)
+                if (disposed || current !== generation || run !== semanticRun)
+                    return
+                activeTrial = stored
+            }
             await semantics.start()
             if (
                 disposed ||
                 current !== generation ||
+                run !== semanticRun ||
                 semantics.status !== 'ready'
             )
                 return
@@ -547,37 +585,40 @@ export function createAppController({
             else api.setSemanticEnabled(true)
             const {createShadowPredictions} =
                 await import('./shadow-predictions.ts')
-            const stored = await repository?.database
-                .getMetadata<{generation: string; trial: Trial}>(trialKey())
-                .catch(() => undefined)
             if (
                 disposed ||
                 current !== generation ||
+                run !== semanticRun ||
                 semantics.status !== 'ready'
             )
                 return
-            stopShadow()
+            shadow?.dispose()
             shadow = createShadowPredictions({
-                initialTrial:
-                    stored &&
-                    stored.generation === repository?.profile.generation
-                        ? stored.trial
-                        : undefined,
-                saveTrial(trial) {
+                initialTrial: activeTrial,
+                saveTrial(trial, previousId) {
                     if (repository)
-                        void repository.database
-                            .setMetadata(trialKey(), {
-                                generation: repository.profile.generation,
-                                trial,
-                            })
-                            .catch(() => {})
+                        return claimTrial(
+                            repository.database,
+                            repository.profile,
+                            trial,
+                            previousId,
+                            now(),
+                        )
                 },
                 embed: (text) => semantics!.embed(text),
             })
             await refreshShadow()
             publish()
         } catch {
-            /* The download service exposes its error status. */
+            if (
+                !disposed &&
+                current === generation &&
+                run === semanticRun &&
+                semantics.status !== 'error'
+            ) {
+                semanticState.trialError = true
+                publish()
+            }
         }
     }
     function restartPredictions() {
@@ -594,7 +635,7 @@ export function createAppController({
         if (!host || disposed || clock) return
         semantics = createSemantics({
             onStatus(status) {
-                if (status === 'error') stopShadow()
+                if (status === 'error') stopShadow(true)
                 semanticState = {...semanticState, status}
                 publish()
             },
@@ -925,22 +966,29 @@ export function createAppController({
             }, [...view.settings.blockedTitlePhrases])
         },
         read(keys: string[], visited = true, origin = 'manual') {
-            return change(() =>
-                persist(
-                    command('read.set', {
-                        items: keys.map((key) => ({
-                            key,
-                            expected: repository?.readVersion(key),
-                        })),
-                        value: visited,
-                        origin,
-                    }),
-                    () =>
-                        visited
-                            ? api.markItemsVisited(keys)
-                            : api.unmarkItemsVisited(keys),
-                ),
-            )
+            const unique = [...new Set(keys)]
+            return change(() => {
+                // A single event may contain many stories. Commit the whole
+                // action together, within the per-command sync limit.
+                const commands = []
+                for (let i = 0; i < unique.length; i += 200) {
+                    commands.push(
+                        command('read.set', {
+                            items: unique.slice(i, i + 200).map((key) => ({
+                                key,
+                                expected: repository?.readVersion(key),
+                            })),
+                            value: visited,
+                            origin,
+                        }),
+                    )
+                }
+                return persist(commands, () =>
+                    visited
+                        ? api.markItemsVisited(unique)
+                        : api.unmarkItemsVisited(unique),
+                )
+            })
         },
         open(card: Card, context: Record<string, unknown> = {}) {
             if (!normalizeHttpUrl(card.link)) return Promise.resolve()
@@ -955,6 +1003,20 @@ export function createAppController({
         },
         react(card: Card, reaction: Reaction | 'clear', expected?: Reaction) {
             const cmd = signal(reaction, card)
+            if (reaction === 'seen' && session) {
+                for (const [lead, others] of session.displayed.related) {
+                    const group = [lead, ...others]
+                    if (!group.some((item) => itemKey(item) === card.itemKey))
+                        continue
+                    // Keep the event payload bounded for sync. Later reports
+                    // are still compared with the saved headline and date.
+                    cmd.payload.snapshot.seenMembers = group
+                        .filter((item) => itemKey(item) !== card.itemKey)
+                        .slice(0, 128)
+                        .map((item) => eventMember(item.link))
+                    break
+                }
+            }
             if (expected) cmd.payload.expectedReaction = expected
             return change(async () => {
                 if (repository) await repository.dispatch(cmd)
@@ -1021,7 +1083,8 @@ export function createAppController({
             if (repository)
                 await repository.updateLocal({semanticEnabled: false})
             else api.setSemanticEnabled(false)
-            await repository?.database.setMetadata(trialKey(), null)
+            if (repository)
+                await clearTrial(repository.database, repository.profile)
             await semantics?.clearCache()
             semanticState = {
                 ...semanticState,

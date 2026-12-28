@@ -25,6 +25,23 @@ test('event groups retain every original and only regroup on request after local
     await page.route('https://news.example/**', (route) =>
         route.fulfill({body: 'ok'}),
     )
+    await page.addInitScript(() => {
+        const Base = Worker
+        window.Worker = class extends Base {
+            constructor(url: string | URL, options?: WorkerOptions) {
+                super(url, options)
+                this.addEventListener('message', ({data}) => {
+                    if (data.vector)
+                        (window as any).failEncoder = () =>
+                            this.dispatchEvent(
+                                new MessageEvent('message', {
+                                    data: {error: 'encoder failure'},
+                                }),
+                            )
+                })
+            }
+        }
+    })
     await page.goto('/')
     const recommended = page.locator('[data-column-key="recommended"]')
     const cards = recommended.locator('.feed__item')
@@ -56,6 +73,17 @@ test('event groups retain every original and only regroup on request after local
     )
     await expect(details.locator('a').last()).toContainText(titles[2])
     await page.screenshot({path: 'output/playwright/events-desktop.png'})
+    const mark = recommended.locator('[data-action=mark-column-read]')
+    await details.locator('summary').click()
+    await mark.click()
+    await expect(
+        page.locator('[data-column-key^="folder:"] .feed__item--visited'),
+    ).toHaveCount(4)
+    await mark.click()
+    await expect(
+        page.locator('[data-column-key^="folder:"] .feed__item--visited'),
+    ).toHaveCount(0)
+    await details.locator('summary').click()
     await page.setViewportSize({width: 320, height: 640})
     await expect(details.locator('a').last()).toBeVisible()
     await page.screenshot({path: 'output/playwright/events-mobile.png'})
@@ -65,4 +93,29 @@ test('event groups retain every original and only regroup on request after local
     await expect(originals.nth(1)).toHaveClass(/--visited/)
     await expect(cards.first()).not.toHaveClass(/--visited/)
     await expect(originals).toHaveCount(4)
+    // Loss of the worker after grouping must not replace the open session.
+    await page.evaluate(() => (window as any).failEncoder())
+    await expect(page.locator('[data-semantic-status=error]')).toHaveCount(1)
+    await expect(cards).toHaveCount(2)
+    await expect(details.locator('a').last()).toBeVisible()
+    const toast = page.getByRole('group', {name: 'Ваша оценка'})
+    await cards.first().getByRole('button', {name: 'Неинтересно'}).click()
+    await toast.getByText('Уточнить').click()
+    await page.getByRole('button', {name: /Уже видел/}).click()
+    await expect(cards).toHaveCount(1)
+    await expect(cards.first()).toContainText('17 Pro')
+    await expect(originals).toHaveCount(4)
+    await toast.getByText('Отменить').click()
+    await expect(cards).toHaveCount(2)
+    await cards
+        .first()
+        .getByRole('button', {name: 'Почему рекомендуем'})
+        .click()
+    await page.getByRole('button', {name: 'Уточнить причину'}).click()
+    await page.getByRole('button', {name: /Уже видел/}).click()
+    await expect(cards).toHaveCount(1)
+    await page.reload()
+    await expect(originals).toHaveCount(4)
+    await expect(cards).toHaveCount(1)
+    await expect(cards.first()).toContainText('17 Pro')
 })

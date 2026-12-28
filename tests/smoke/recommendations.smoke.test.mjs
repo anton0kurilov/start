@@ -399,3 +399,26 @@ test('semantic ranking offers a new order without moving the current cards or in
     assert.deepEqual(updated.displayed.items, items)
     assert.deepEqual(updated.latest.result.items, items.toReversed())
 })
+
+test('seen excludes the event after the original leaves RSS but not a new date, model or action', () => {
+    const title = 'Apple представила новый смартфон iPhone 17'
+    const snapshot = {
+        title,
+        publishedAt: new Date(now).toISOString(),
+        feedId: 'original',
+    }
+    const seen = {type: 'seen', itemKey: 'https://example.org/gone', snapshot}
+    const articles = [
+        article('copy', {
+            sourceKey: 'other',
+            title: 'Apple анонсировала смартфон iPhone 17',
+        }),
+        article('later', {title, age: 25}),
+        article('pro', {title: title + ' Pro'}),
+        article('sales', {title: 'Apple начала продажи смартфона iPhone 17'}),
+        article('tracking', {link: seen.itemKey + '?utm_source=rss'}),
+    ]
+    assert.deepEqual(ids(articles, [seen]).sort(), ['later', 'pro', 'sales'])
+    assert.ok(ids(articles, [{...seen, type: 'item'}]).includes('copy'))
+    assert.ok(ids(articles).includes('copy'))
+})

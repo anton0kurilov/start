@@ -208,6 +208,8 @@ test('one frozen pair survives reload, scores only after prospective validation 
     assert.equal(model.check.clicks, 160)
     assert.equal(model.check.days, 20)
     assert.equal(model.check.passed, true)
+    assert.deepEqual(saved.initial, model.check.initial)
+    assert.equal(saved.initial.count, 560)
     assert.equal(model.signal(snapshot, later).lift, undefined)
     await model.prepareItem(snapshot)
     assert.ok(model.signal(snapshot, later).lift > 0)

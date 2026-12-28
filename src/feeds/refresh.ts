@@ -119,7 +119,12 @@ export function createFeedRefresh({
         const snapshot = api.getFeedSnapshot(url)
         if (snapshot && !signal.aborted) {
             try {
-                await cache()?.save(snapshot, now())
+                const [merged] = (await cache()?.save(snapshot, now())) ?? []
+                if (merged && !signal.aborted) {
+                    api.restoreFeeds([merged])
+                    if (merged.error) failed.add(url)
+                    else failed.delete(url)
+                }
             } catch {
                 if (!signal.aborted)
                     cacheError =
@@ -195,9 +200,18 @@ export function createFeedRefresh({
         return completion
     }
     function refresh() {
-        if (completion) return completion
+        const targets = urls()
         reconnect = false
-        return request(urls(), true)
+        if (completion) {
+            // Upgrade a partial check without repeating its completed URLs.
+            replaceSelection = true
+            for (const url of batchTargets) {
+                targets.delete(url)
+                scheduled.delete(url)
+            }
+            if (!targets.size) return completion
+        }
+        return request(targets, true)
     }
     return {
         refresh,

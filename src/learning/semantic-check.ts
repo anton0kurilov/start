@@ -21,6 +21,13 @@ export type Trial = Pair & {
     start: number
     cutoff: number
     encoder: string
+    // Local decision for this exact pair. Never imported or synced.
+    initial?: {
+        through: number
+        count: number
+        coverage: number
+        passed: boolean
+    }
 }
 
 export function createTrial(
@@ -54,6 +61,13 @@ export function validTrial(trial: Trial, encoder: string, now: number) {
         trial.start <= now &&
         Number.isSafeInteger(trial.cutoff) &&
         trial.cutoff <= trial.start &&
+        (!trial.initial ||
+            (Number.isSafeInteger(trial.initial.through) &&
+                trial.initial.through > trial.start &&
+                trial.initial.through + day <= now &&
+                trial.initial.count >= minimumPairs &&
+                probability(trial.initial.coverage) &&
+                typeof trial.initial.passed === 'boolean')) &&
         trial.id === createTrial(trial, trial.start, trial.cutoff, encoder).id
     )
 }
@@ -103,7 +117,7 @@ export function checkTrial(
     now: number,
 ) {
     const pairs: Point[] = []
-    let shown = 0
+    const views = new Map<number, number>()
     for (const row of observations) {
         if (
             row.firstShownAt < trial.start ||
@@ -111,20 +125,85 @@ export function checkTrial(
             row.firstShownAt < now - 90 * day ||
             row.outcome === null ||
             row.context.exposureSource !== 'exposure' ||
-            row.versions.trial !== trial.id ||
-            row.versions.encoder !== trial.encoder
+            row.context.bMissingReason === 'semantic-disabled'
         )
             continue
-        shown++
+        // Older clients and early impressions before IndexedDB is ready
+        // have no pair id. They can lower coverage, never supply a pair.
+        const matched =
+            row.versions.trial === trial.id &&
+            row.versions.encoder === trial.encoder
+        const startupMiss =
+            row.versions.trial == null &&
+            (row.versions.encoder == null ||
+                row.versions.encoder === trial.encoder) &&
+            (row.context.bMissingReason === 'encoder-not-ready' ||
+                row.context.bMissingReason === 'encoder-error')
+        if (!matched && !startupMiss) continue
+        const date = Math.floor(row.firstShownAt / day)
+        views.set(date, (views.get(date) ?? 0) + 1)
+        if (!matched) continue
         const {a1: a, b} = row.predictions
         if (!probability(a) || !probability(b)) continue
         pairs.push({
-            day: Math.floor(row.firstShownAt / day),
+            day: date,
             a,
             b,
             y: row.outcome,
         })
     }
+    // The first decision uses whole UTC exposure days, allowing another
+    // day for each outcome. Pick the boundary by sample size alone before
+    // inspecting losses. A later favourable slice cannot rescue a poor fit.
+    pairs.sort((a, b) => a.day - b.day)
+    let end = 0,
+        shown = 0,
+        clicks = 0,
+        days = 0
+    let initial = trial.initial ?? null
+    for (const date of [...views.keys()].sort((a, b) => a - b)) {
+        shown += views.get(date)!
+        if (pairs[end]?.day === date) days++
+        while (pairs[end]?.day === date) clicks += pairs[end++].y
+        if (
+            !initial &&
+            (date + 2) * day <= now &&
+            enoughData(end, clicks, days)
+        ) {
+            const result = metrics(pairs.slice(0, end), shown)
+            if (
+                result.bands.every(
+                    (band) => !band.count || (band.count >= 50 && band.bias),
+                )
+            )
+                initial = {
+                    through: (date + 1) * day,
+                    count: end,
+                    coverage: result.coverage,
+                    passed: result.passed,
+                }
+        }
+    }
+    const current = metrics(pairs, shown)
+    return {
+        id: trial.id,
+        start: trial.start,
+        ...current,
+        initial,
+        passed: initial?.passed === true && current.passed,
+    }
+}
+
+function enoughData(count: number, clicks: number, days: number) {
+    return (
+        count >= minimumPairs &&
+        clicks >= minimumClicks &&
+        count - clicks >= minimumClicks &&
+        days >= minimumDays
+    )
+}
+
+function metrics(pairs: Point[], shown: number) {
     const count = pairs.length
     const clicks = pairs.reduce((s, r) => s + r.y, 0)
     const days = new Set(pairs.map((r) => r.day)).size
@@ -151,11 +230,7 @@ export function checkTrial(
             bias: interval(rows, (r) => r.b - r.y),
         }
     })
-    const enough =
-        count >= minimumPairs &&
-        clicks >= minimumClicks &&
-        count - clicks >= minimumClicks &&
-        days >= minimumDays
+    const enough = enoughData(count, clicks, days)
     const passed =
         enough &&
         coverage >= 0.8 &&
@@ -171,8 +246,6 @@ export function checkTrial(
                 !band.count || (band.count >= 50 && within(band.bias, 0.05)),
         )
     return {
-        id: trial.id,
-        start: trial.start,
         count,
         shown,
         clicks,

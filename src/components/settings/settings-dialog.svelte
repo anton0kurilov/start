@@ -409,12 +409,18 @@
                         {:else if view.semantics?.status === 'ready'}
                             <p class="settings__note" role="status">
                                 Локальная обработка включена.
-                                {#if check?.passed}
+                                {#if view.semantics.trialError}
+                                    Проверка прогноза недоступна. Порядок задаёт
+                                    базовая модель.
+                                {:else if check?.passed}
                                     Прогноз прошёл проверку и учитывается в
                                     новых подборках.
-                                {:else if check?.enough}
+                                {:else if check?.initial}
                                     Преимущество прогноза пока не подтверждено.
                                     Порядок задаёт базовая модель.
+                                {:else if check?.enough}
+                                    Минимум показов собран. Ждём полных данных
+                                    для проверки точности.
                                 {:else if check}
                                     Сравниваем прогнозы. Для проверки нужно от {check.minimumPairs}
                                     показов и {check.minimumClicks} открытий за {check.minimumDays}

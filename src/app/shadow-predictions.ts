@@ -58,7 +58,7 @@ export function createShadowPredictions({
     embed: (text: string) => Promise<number[]>
     encoderVersion?: string
     initialTrial?: Trial
-    saveTrial?: (trial: Trial) => void
+    saveTrial?: (trial: Trial, previousId?: string) => void | Promise<Trial>
     createWorker?: () => TrainingWorker
 }) {
     let disposed = false
@@ -183,14 +183,25 @@ export function createShadowPredictions({
             .filter((row) => row.firstShownAt >= now - 90 * DAY)
             .sort((a, b) => a.firstShownAt - b.firstShownAt)
             .slice(-10000)
+        const previousId = trial?.id
         if (trial && validTrial(trial, encoderVersion, now)) {
-            check = checkTrial(trial, eligible, now)
+            let report = checkTrial(trial, eligible, now)
+            if (!trial.initial && report.initial) {
+                // Preserve the first decision when the rolling history drops
+                // its oldest rows. Continue monitoring on every refresh.
+                const decided = {...trial, initial: report.initial}
+                const saved = await saveTrial?.(decided, trial.id)
+                if (disposed || current !== epoch || job !== preparation) return
+                trial = saved || decided
+                if (saved) report = checkTrial(trial, eligible, now)
+            }
+            check = report
             // Never train on the comparison window while using its results.
             // Retry a rejected candidate with fresher data after a month.
             if (
                 check.passed ||
                 now - trial.start < 30 * DAY ||
-                (!check.enough && now - trial.start < 90 * DAY)
+                (!check.initial && now - trial.start < 90 * DAY)
             ) {
                 heads = trial
                 cutoff = trial.cutoff
@@ -244,19 +255,25 @@ export function createShadowPredictions({
             bTrainingStatus = 'training-failed'
             return
         }
-        heads = {a1: result.a1 ?? null, b: result.b ?? null}
-        cutoff = Math.max(...rows.map((row) => row.deadlineAt))
-        trainedSignature = result.b ? signature : ''
-        if (paired && heads.a1 && heads.b) {
-            trial = createTrial(
-                {a1: heads.a1, b: heads.b},
+        const trainedUntil = Math.max(...rows.map((row) => row.deadlineAt))
+        if (paired && result.a1 && result.b) {
+            const candidate = createTrial(
+                {a1: result.a1, b: result.b},
                 now,
-                cutoff,
+                trainedUntil,
                 encoderVersion,
             )
-            check = checkTrial(trial, [], now)
-            saveTrial?.(trial)
+            const winner = await saveTrial?.(candidate, previousId)
+            if (disposed || current !== epoch || job !== preparation) return
+            trial = winner || candidate
+            heads = trial
+            cutoff = trial.cutoff
+            check = checkTrial(trial, eligible, now)
+        } else {
+            heads = {a1: result.a1 ?? null, b: result.b ?? null}
+            cutoff = trainedUntil
         }
+        trainedSignature = result.b ? signature : ''
         if (!heads.b) bTrainingStatus = 'training-insufficient-embeddings'
     }
     function bMissingReason(key: string, active: boolean) {
@@ -345,6 +362,9 @@ export function createShadowPredictions({
         cutoff = 0
     }
     return {
+        get trial() {
+            return trial
+        },
         get check() {
             return check
         },

@@ -16,7 +16,7 @@ const product =
     /^(?:смартфон|наушник|планшет|телевизор|ноутбук|монитор|процессор|видеокарт|камер|часы)/
 const variant = /^(?:pro|max|plus|mini|air|ultra|lite|se|не|нет|без|not|no)$/
 
-export function eventSignature(item: Item) {
+export function eventSignature(item: Pick<Item, 'title' | 'date'>) {
     const tokens =
         item.title
             .toLowerCase()
@@ -55,7 +55,7 @@ export function eventSignature(item: Item) {
     }
 }
 
-type Entry = {
+export type EventEntry = {
     event: ReturnType<typeof eventSignature>
     sourceKey: string
     vector?: readonly number[]
@@ -63,7 +63,7 @@ type Entry = {
 
 // Encoder output is unit length. Compare only against the selected article,
 // never a chain of neighbours that can bridge two different stories.
-export function sameEvent(a: Entry, b: Entry) {
+export function sameEvent(a: EventEntry, b: EventEntry) {
     const left = a.event,
         right = b.event
     if (!left.time || !right.time || Math.abs(left.time - right.time) > day)

@@ -193,3 +193,56 @@ test('failed checks back off across reload, while a retry bypasses the deadline'
     await page.clock.fastForward(301000)
     await expect.poll(() => calls).toBe(4)
 })
+
+test('a stale tab failing a manual check keeps the other tab’s newest articles offline', async ({
+    page,
+    context,
+}) => {
+    const state = initialState(1)
+    state.settings.autoRefreshFeeds = true
+    let extra = 0
+    await preparePage(page, {state, extra: () => extra})
+    await page.goto('/')
+    const refresh = '[data-action=refresh]'
+    await expect(page.locator('.feed__item')).toHaveCount(40)
+    await expect(page.locator(refresh)).toBeEnabled()
+    const stale = await context.newPage()
+    await stale.route('https://cors.kurilov.workers.dev/**', (route) =>
+        route.fulfill({status: 503}),
+    )
+    await stale.goto('/')
+    const top = stale.locator('.feed__item').first()
+    await expect(top).toHaveAttribute(
+        'data-item-key',
+        'https://articles.example/0',
+    )
+    extra = 1
+    await page.clock.fastForward(10000)
+    await page.locator(refresh).click()
+    await expect(page.locator('.feed__item').first()).toHaveAttribute(
+        'data-item-key',
+        'https://articles.example/-1',
+    )
+    await expect(page.locator(refresh)).toBeEnabled()
+    const success = (await storedState(page)).lastUpdated
+    await page.clock.fastForward(10000)
+    await stale.locator(refresh).click()
+    await expect(stale.locator('[data-last-updated]')).toContainText('Сбой')
+    await expect(top).toHaveAttribute(
+        'data-item-key',
+        'https://articles.example/-1',
+    )
+    await stale.evaluate(async () => {
+        await navigator.serviceWorker.ready
+    })
+    await context.setOffline(true)
+    await stale.reload()
+    await expect(stale.locator('[data-last-updated]')).toHaveAttribute(
+        'data-last-updated-value',
+        success,
+    )
+    await expect(top).toHaveAttribute(
+        'data-item-key',
+        'https://articles.example/-1',
+    )
+})

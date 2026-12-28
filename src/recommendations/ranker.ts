@@ -1,4 +1,5 @@
-import {eventSignature, sameEvent} from './events.ts'
+import {itemDigest} from '../app/item-identity.ts'
+import {eventSignature, sameEvent, type EventEntry} from './events.ts'
 import {extractTitleTokens} from '../scripts/model-state.js'
 import type {Item} from '../app/types'
 import {MAX_ITEMS_PER_FOLDER} from '../scripts/constants.js'
@@ -20,7 +21,13 @@ export interface Candidate {
 
 interface Interaction {
     type: string
-    snapshot?: {feedId?: string; title?: string}
+    itemKey?: string
+    snapshot?: {
+        feedId?: string
+        title?: string
+        publishedAt?: string | null
+        seenMembers?: string[]
+    }
 }
 
 const fullConfidenceSamples = 120
@@ -28,7 +35,7 @@ const day = 24 * 60 * 60 * 1000
 const weights = {interest: 0.55, freshness: 0.2, favorite: 0.15, novelty: 0.1}
 
 // Only for grouping. Keep the original link and item key for navigation and sync.
-function articleKey(link: string) {
+export function articleKey(link: string) {
     const href = normalizeHttpUrl(link)
     if (!href) return ''
     const url = new URL(href)
@@ -39,6 +46,55 @@ function articleKey(link: string) {
     url.searchParams.sort()
     if (!/^#!?\//.test(url.hash)) url.hash = ''
     return url.href
+}
+
+export function eventMember(link: string) {
+    return itemDigest(articleKey(link))
+}
+
+// Keep the original snapshot as the anchor even after its RSS item expires.
+// Match known members during encoder warm-up, then check new reports directly
+// against the anchor. Never extend the window through a chain of copies.
+function seenEvents(history: Interaction[], candidates: Candidate[]) {
+    const anchors = new Map<number, EventEntry[]>()
+    const members = new Set<string>()
+    const links = new Set<string>()
+    const seen = history.filter((row) => row.type === 'seen')
+    if (!seen.length) return () => false
+    const byLink = new Map(
+        candidates.map((candidate) => [candidate.item.link, candidate]),
+    )
+    for (const {itemKey, snapshot} of seen) {
+        if (itemKey) links.add(articleKey(itemKey))
+        if (Array.isArray(snapshot?.seenMembers))
+            for (const member of snapshot.seenMembers) members.add(member)
+        if (!snapshot?.publishedAt || !snapshot.title) continue
+        const date = new Date(snapshot.publishedAt)
+        if (!Number.isFinite(date.getTime())) continue
+        const original = itemKey ? byLink.get(itemKey) : undefined
+        const anchor = {
+            event: eventSignature({title: snapshot.title, date}),
+            sourceKey: original?.sourceKey ?? snapshot.feedId ?? '',
+            vector:
+                original?.item.title === snapshot.title
+                    ? original.vector
+                    : undefined,
+        }
+        const bucket = Math.floor(date.getTime() / day)
+        const values = anchors.get(bucket) ?? []
+        values.push(anchor)
+        anchors.set(bucket, values)
+    }
+    return (article: Scored, key: string) => {
+        if (links.has(key) || (members.size && members.has(itemDigest(key))))
+            return true
+        if (!article.event.time) return false
+        const bucket = Math.floor(article.event.time / day)
+        for (let i = bucket - 1; i <= bucket + 1; i++)
+            if (anchors.get(i)?.some((anchor) => sameEvent(anchor, article)))
+                return true
+        return false
+    }
 }
 
 function preferencesFor(history: Interaction[]) {
@@ -189,18 +245,23 @@ function uniqueArticles(
     history: Interaction[],
 ) {
     const preferences = preferencesFor(history)
+    const seen = seenEvents(history, candidates)
+    const hiddenEvents = new Set<string>()
     const byLink = new Map<string, Scored>()
     for (const candidate of candidates) {
         const key = articleKey(candidate.item.link)
         if (!key) continue
         const previous = byLink.get(key)
         const entry = scoreCandidate(candidate, now, preferences)
+        if (seen(entry, key)) hiddenEvents.add(key)
         if (!previous || compareCopies(entry, previous) < 0)
             byLink.set(key, entry)
     }
-    return [...byLink.values()]
-        .filter((entry) => !entry.dismissed)
+    const articles = [...byLink]
+        .filter(([key, entry]) => !entry.dismissed && !hiddenEvents.has(key))
+        .map(([, entry]) => entry)
         .sort(compareCopies)
+    return {articles, hiddenEvents}
 }
 
 export function rankRecommendations(
@@ -208,7 +269,7 @@ export function rankRecommendations(
     now: number,
     history: Interaction[] = [],
 ) {
-    const articles = uniqueArticles(candidates, now, history)
+    const {articles, hiddenEvents} = uniqueArticles(candidates, now, history)
     const selected: Scored[] = []
     const related = new Map<Item, Item[]>()
     const remaining = new Set(articles)
@@ -275,6 +336,7 @@ export function rankRecommendations(
     }
     return {
         related,
+        hiddenEvents,
         semanticRanking: selected.some((entry) => entry.lift !== undefined),
         reasons: new Map(
             selected.map((entry) => [entry.item, entry.reasons.slice(0, 3)]),

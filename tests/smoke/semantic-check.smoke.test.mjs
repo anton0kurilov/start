@@ -91,3 +91,63 @@ test('paired quality requires improvement and calibration by day and probability
         false,
     )
 })
+
+test('warm-up and encoder errors count against coverage, disabled time and other pairs do not', () => {
+    const misses = rows.map((row, i) => ({
+        ...row,
+        versions: {},
+        predictions: {a1: null, b: null},
+        context: {
+            ...row.context,
+            bMissingReason: i % 2 ? 'encoder-not-ready' : 'encoder-error',
+        },
+    }))
+    const result = check([...rows, ...misses])
+    assert.equal(result.shown, 1600)
+    assert.equal(result.count, 800)
+    assert.equal(result.coverage, 0.5)
+    assert.equal(result.passed, false)
+    assert.equal(result.gain, check(rows).gain)
+    const excluded = misses.flatMap((row) => [
+        {...row, versions: {trial: 'another', encoder: encoderId}},
+        {...row, versions: {encoder: 'other'}},
+        {
+            ...row,
+            context: {...row.context, bMissingReason: 'semantic-disabled'},
+        },
+        {...row, firstShownAt: start - 1},
+        {...row, context: {...row.context, exposureSource: 'click'}},
+    ])
+    const boundary = check([
+        ...rows,
+        ...misses.filter((_, i) => i % 4 === 0),
+        ...excluded,
+    ])
+    assert.equal(boundary.shown, 1000)
+    assert.equal(boundary.coverage, 0.8)
+    assert.ok(boundary.passed)
+    assert.equal(
+        check([...rows, ...misses.filter((_, i) => i % 4 === 0 || i === 1)])
+            .passed,
+        false,
+    )
+})
+
+test('the first complete window cannot be cherry-picked after a poor comparison', () => {
+    const partial = checkTrial(trial, rows, start + 14 * day)
+    assert.equal(partial.initial, null)
+    assert.equal(partial.passed, false)
+    const initial = checkTrial(trial, rows, start + 15 * day)
+    assert.equal(initial.initial.through, start + 14 * day)
+    assert.equal(initial.passed, true)
+    const sample = rows.map((row, i) =>
+        i < 560
+            ? {...row, predictions: {...row.predictions, a1: row.predictions.b}}
+            : row,
+    )
+    const result = check(sample.toReversed())
+    assert.ok(result.gain > 0.03 && result.lossDelta.high < 0)
+    assert.equal(result.initial.count, 560)
+    assert.equal(result.initial.passed, false)
+    assert.equal(result.passed, false)
+})

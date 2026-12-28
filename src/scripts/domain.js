@@ -793,7 +793,14 @@ export function restoreFeeds(entries) {
     const feeds = state.folders.flatMap((folder) => folder.feeds)
     for (const snapshot of entries) {
         const existing = snapshots.get(snapshot.url)
-        if (existing && existing.attemptedAt >= snapshot.attemptedAt) continue
+        if (
+            existing &&
+            (existing.attemptedAt > snapshot.attemptedAt ||
+                (existing.attemptedAt === snapshot.attemptedAt &&
+                    (existing.checkedAt ?? -1) >= (snapshot.checkedAt ?? -1) &&
+                    (!existing.error || snapshot.error)))
+        )
+            continue
         const matches = feeds.filter((feed) => feed.url === snapshot.url)
         if (!matches.length) continue
         snapshots.set(snapshot.url, snapshot)
