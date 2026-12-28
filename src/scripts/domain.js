@@ -1,3 +1,4 @@
+import {recentItems} from '../feeds/recent.js'
 import {hidesItem, isReaction} from './reactions.js'
 import {
     CORS_PROXY,
@@ -29,9 +30,8 @@ let clickedItemKeysSet = new Set(state.clickedItemKeys || [])
 let dismissedItemKeysSet = new Set()
 let impressedItemKeysSet = new Set()
 const feedItems = new Map()
-const feedErrors = new Map()
+const snapshots = new Map()
 let contentGeneration = 0
-const PROXY_HEALTHCHECK_URL = 'https://example.com/'
 // Baseline-relative score: ~0.5 means normal, ~0.66 means strong lift.
 const USEFULNESS_HIGH_THRESHOLD = 0.66
 const USEFULNESS_MEDIUM_THRESHOLD = 0.42
@@ -58,33 +58,36 @@ export function getState() {
 // The repository owns durable state. RSS content remains local and survives
 // read/settings changes; only removed or changed sources invalidate requests.
 export function hydrateState(next) {
+    const sameGeneration =
+        state.predictionGeneration === next.predictionGeneration
+    if (!sameGeneration) clearFeedContent()
     const previousFeeds = new Map(
         state.folders.flatMap((f) => f.feeds).map((f) => [f.id, f]),
     )
-    const nextFeeds = new Map(
-        next.folders.flatMap((f) => f.feeds).map((f) => [f.id, f]),
-    )
-    let changedContent = false
-    for (const [id, feed] of previousFeeds) {
-        if (!nextFeeds.has(id) || nextFeeds.get(id).url !== feed.url) {
-            feedItems.delete(id)
-            feedErrors.delete(id)
-            changedContent = true
+    const nextFeeds = next.folders.flatMap((f) => f.feeds)
+    const urls = new Set(nextFeeds.map((feed) => feed.url))
+    for (const url of snapshots.keys())
+        if (!urls.has(url)) snapshots.delete(url)
+    for (const feed of nextFeeds) {
+        const previous = previousFeeds.get(feed.id)
+        if (feed.url !== previous?.url || feed.name !== previous?.name) {
+            feedItems.delete(feed.id)
+            const snapshot = snapshots.get(feed.url)
+            if (snapshot) attach(feed, snapshot)
         }
+        previousFeeds.delete(feed.id)
     }
-    if (changedContent) contentGeneration += 1
+    for (const id of previousFeeds.keys()) feedItems.delete(id)
     const changedHistory =
         JSON.stringify(state.modelState.interactionLog) !==
         JSON.stringify(next.modelState.interactionLog)
-    const sameGeneration =
-        state.predictionGeneration === next.predictionGeneration
     const modelState = sameGeneration
         ? {...state.modelState, interactionLog: next.modelState.interactionLog}
         : next.modelState
     state = {
         ...next,
         modelState,
-        lastUpdated: sameGeneration ? state.lastUpdated : next.lastUpdated,
+        lastUpdated: latestSuccess(),
     }
     visitedItemKeysSet = new Set(state.visitedItemKeys)
     clickedItemKeysSet = new Set(state.clickedItemKeys)
@@ -94,8 +97,8 @@ export function hydrateState(next) {
 
 export async function validateFeedUrl(url, signal) {
     try {
-        parseFeed(await fetchFeedText(url, signal), url)
-        return {ok: true}
+        const parsed = parseFeed(await fetchFeedText(url, signal), url)
+        return {ok: true, items: dedupeItems(parsed.items)}
     } catch (error) {
         return {
             ok: false,
@@ -260,7 +263,7 @@ export function updateFeed({folderId, feedId, name, url}) {
 
     if (urlChanged) {
         feedItems.delete(feedId)
-        feedErrors.delete(feedId)
+        pruneSnapshots()
     } else if (nameChanged && feedItems.has(feedId)) {
         feedItems.set(
             feedId,
@@ -281,10 +284,10 @@ export function removeFolder(folderId) {
     if (folder) {
         folder.feeds.forEach((feed) => {
             feedItems.delete(feed.id)
-            feedErrors.delete(feed.id)
         })
     }
     state.folders = state.folders.filter((folder) => folder.id !== folderId)
+    pruneSnapshots()
     saveState(state)
 }
 
@@ -295,7 +298,7 @@ export function removeFeed(folderId, feedId) {
     }
     folder.feeds = folder.feeds.filter((feed) => feed.id !== feedId)
     feedItems.delete(feedId)
-    feedErrors.delete(feedId)
+    pruneSnapshots()
     saveState(state)
 }
 
@@ -306,7 +309,7 @@ export function resetState() {
     visitedItemKeysSet = new Set(state.visitedItemKeys || [])
     clickedItemKeysSet = new Set(state.clickedItemKeys || [])
     feedItems.clear()
-    feedErrors.clear()
+    snapshots.clear()
     refreshModelInteractionIndexes()
     synchronizeModelState(true)
 }
@@ -355,7 +358,7 @@ export function importState(rawState) {
     visitedItemKeysSet = new Set(state.visitedItemKeys || [])
     clickedItemKeysSet = new Set(state.clickedItemKeys || [])
     feedItems.clear()
-    feedErrors.clear()
+    snapshots.clear()
     refreshModelInteractionIndexes()
     lastModelSyncCheckAt = Date.now()
     return {ok: true, foldersCount: state.folders.length}
@@ -704,7 +707,60 @@ export function getFeedItemUsefulness(item, {includeClickBoost = true} = {}) {
 }
 
 export function getFeedError(feedId) {
-    return feedErrors.get(feedId) || ''
+    const feed = state.folders
+        .flatMap((folder) => folder.feeds)
+        .find((feed) => feed.id === feedId)
+    return snapshots.get(feed?.url)?.error || ''
+}
+
+export function getFeedSnapshot(url) {
+    return snapshots.get(url)
+}
+
+function latestSuccess() {
+    let latest = 0
+    for (const entry of snapshots.values())
+        latest = Math.max(latest, entry.checkedAt || 0)
+    return latest ? new Date(latest).toISOString() : null
+}
+
+export function clearFeedContent() {
+    contentGeneration++
+    snapshots.clear()
+    feedItems.clear()
+    state.lastUpdated = null
+}
+
+function pruneSnapshots() {
+    const urls = new Set(
+        state.folders.flatMap((f) => f.feeds).map((f) => f.url),
+    )
+    for (const url of snapshots.keys())
+        if (!urls.has(url)) snapshots.delete(url)
+    state.lastUpdated = latestSuccess()
+}
+
+function attach(feed, snapshot) {
+    feedItems.set(
+        feed.id,
+        snapshot.items.map((item) => ({
+            ...item,
+            feedId: feed.id,
+            source: feed.name || item.source,
+        })),
+    )
+}
+
+export function restoreFeeds(entries) {
+    const feeds = state.folders.flatMap((folder) => folder.feeds)
+    for (const snapshot of entries) {
+        if (snapshots.has(snapshot.url)) continue
+        const matches = feeds.filter((feed) => feed.url === snapshot.url)
+        if (!matches.length) continue
+        snapshots.set(snapshot.url, snapshot)
+        for (const feed of matches) attach(feed, snapshot)
+    }
+    state.lastUpdated = latestSuccess()
 }
 
 export function getFolderItems(folder) {
@@ -730,88 +786,62 @@ export function getFolderItems(folder) {
         })
 }
 
-/** @param {{signal?:AbortSignal}} [options] */
-export async function refreshAll({signal} = {}) {
+/** @param {{signal?:AbortSignal,url?:string,now?:()=>number,prepared?:any[]}} [options] */
+export async function refreshAll({signal, url, now = Date.now, prepared} = {}) {
     const generation = contentGeneration
     synchronizeModelStateIfNeeded()
-
-    const feeds = state.folders.flatMap((folder) => folder.feeds)
-    if (!feeds.length) {
-        return {hasFeeds: false, errorsCount: 0, errors: []}
-    }
-
-    const proxyCheck = await ensureProxyAvailable(signal)
-    if (signal?.aborted || generation !== contentGeneration)
-        return {hasFeeds: true, errorsCount: 0, errors: []}
-    if (!proxyCheck.ok) {
-        const errorMessage = formatFeedError(proxyCheck.error)
-        const errors = feeds.map((feed) => {
-            feedErrors.set(feed.id, errorMessage)
-            return {
-                feedId: feed.id,
-                feedName: feed.name,
-                message: errorMessage,
-            }
-        })
-        state.lastUpdated = new Date().toISOString()
-        saveState(state)
-        return {hasFeeds: true, errorsCount: errors.length, errors}
-    }
-
-    const results = await Promise.all(
-        feeds.map(async (feed) => {
-            return await loadFeed({...feed}, signal, generation)
-        }),
+    const feeds = () => state.folders.flatMap((folder) => folder.feeds)
+    const urls = new Set(
+        feeds()
+            .map((feed) => feed.url)
+            .filter((value) => !url || value === url),
     )
-
-    if (signal?.aborted || generation !== contentGeneration)
-        return {hasFeeds: true, errorsCount: 0, errors: []}
-    const errorsCount = results.filter((result) => !result.ok).length
-    const errors = results
-        .filter((result) => !result.ok)
-        .map((result) => ({
-            feedId: result.feedId,
-            feedName: result.feedName,
-            message: result.error,
-        }))
-    state.lastUpdated = new Date().toISOString()
-    saveState(state)
-
-    return {hasFeeds: true, errorsCount, errors}
-}
-
-async function loadFeed(feed, signal, generation) {
-    const isCurrent = () =>
-        !signal?.aborted &&
-        generation === contentGeneration &&
-        state.folders.some((folder) =>
-            folder.feeds.some(
-                (current) => current.id === feed.id && current.url === feed.url,
-            ),
-        )
-    try {
-        const xmlText = await fetchFeedText(feed.url, signal)
-        const parsed = parseFeed(xmlText, feed.url)
-        const items = dedupeItems(parsed.items).map((item) => ({
-            ...item,
-            source: feed.name || parsed.title || item.source,
-            feedId: feed.id,
-        }))
-        if (!isCurrent()) return {ok: true, count: 0}
-        feedItems.set(feed.id, items)
-        feedErrors.delete(feed.id)
-        return {ok: true, count: items.length}
-    } catch (error) {
-        const errorMessage = formatFeedError(error)
-        if (isCurrent()) feedErrors.set(feed.id, errorMessage)
-        return {
-            ok: false,
-            count: 0,
-            feedId: feed.id,
-            feedName: feed.name,
-            error: errorMessage,
+    const errors = []
+    for (const address of urls) {
+        if (signal?.aborted || generation !== contentGeneration) break
+        const attemptedAt = now()
+        let items
+        let message = ''
+        try {
+            items =
+                prepared ??
+                dedupeItems(
+                    parseFeed(await fetchFeedText(address, signal), address)
+                        .items,
+                )
+        } catch (error) {
+            message = formatFeedError(error)
+        }
+        if (signal?.aborted || generation !== contentGeneration) break
+        const matches = feeds().filter((feed) => feed.url === address)
+        if (!matches.length) continue
+        const previous = snapshots.get(address)
+        const checkedAt = message ? (previous?.checkedAt ?? null) : now()
+        const known = new Set(previous?.items.map((item) => item.id) || [])
+        const newAt =
+            items && recentItems(items).some((item) => !known.has(item.id))
+                ? checkedAt
+                : (previous?.newAt ?? null)
+        const snapshot = {
+            url: address,
+            attemptedAt,
+            checkedAt,
+            newAt,
+            error: message,
+            items: items ?? previous?.items ?? [],
+        }
+        snapshots.set(address, snapshot)
+        for (const feed of matches) {
+            if (message)
+                errors.push({feedId: feed.id, feedName: feed.name, message})
+            else attach(feed, snapshot)
+        }
+        if (!message) {
+            state.lastUpdated = latestSuccess()
+            saveState(state)
         }
     }
+    return {hasFeeds: urls.size > 0, errorsCount: errors.length, errors}
 }
 
 async function fetchFeedText(url, signal) {
@@ -826,22 +856,6 @@ async function fetchFeedText(url, signal) {
         },
         signal,
     )
-}
-
-async function ensureProxyAvailable(signal) {
-    const testUrl = `${CORS_PROXY}${encodeURIComponent(PROXY_HEALTHCHECK_URL)}`
-    try {
-        const response = await fetchWithTimeout(testUrl, undefined, signal)
-        if (response.status >= 500) {
-            throw createHttpError(response.status)
-        }
-        return {ok: true}
-    } catch (error) {
-        const proxyError = new Error('Proxy unavailable')
-        proxyError.code = 'PROXY_UNAVAILABLE'
-        proxyError.cause = error
-        return {ok: false, error: proxyError}
-    }
 }
 
 function createHttpError(status) {
@@ -945,9 +959,6 @@ function isFeedDocument(doc) {
 function formatFeedError(error) {
     if (error?.name === 'AbortError') {
         return 'таймаут запроса'
-    }
-    if (error?.code === 'PROXY_UNAVAILABLE') {
-        return 'прокси недоступен (CORS)'
     }
     if (error?.code === 'INVALID_XML') {
         return 'ошибка парсинга XML'

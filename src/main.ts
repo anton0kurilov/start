@@ -29,6 +29,7 @@ async function start() {
         if (app) await unmount(app)
         if (next !== repository) repository.close()
         repository = next
+        domain.clearFeedContent()
         domain.hydrateState(next.state)
         app = mount(App, {
             target: document.getElementById('app')!,
@@ -39,6 +40,11 @@ async function start() {
         target: document.getElementById('app')!,
         props: {repository, cloud},
     })
+    if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+        void navigator.serviceWorker.register('/sw.js').catch(() => {
+            // A blocked service worker must not prevent normal online use.
+        })
+    }
     void cloud.bootstrap(repository)
 }
 void start().catch(() => {

@@ -50,13 +50,27 @@ export interface Card extends Item {
 export interface Column {
     key: string
     title: string
+    loading: boolean
     recommended: boolean
     learning?: boolean
     cards: Card[]
     hasFeeds: boolean
     errors: {id: string; name: string; message: string}[]
 }
+export interface FeedStatus {
+    id: string
+    name: string
+    url: string
+    pending: boolean
+    attemptedAt: number | null
+    checkedAt: number | null
+    newAt: number | null
+    error: string
+}
+
 export interface AppViewState {
+    feedStatuses: FeedStatus[]
+    offline: boolean
     sync?: import('./sync-types').SyncStatus
     persistenceError?: string
     reactions: ReadonlyMap<string, Reaction>

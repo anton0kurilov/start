@@ -1,3 +1,4 @@
+import {createFeedRefresh} from '../feeds/refresh.ts'
 import {readonly, writable} from 'svelte/store'
 import {
     currentReactions,
@@ -56,11 +57,8 @@ export function createAppController({
     let disposed = false
     let generation = 0
     let requests = new AbortController()
-    let refreshing = false
     let syncState = cloud?.snapshot
     let persistenceError = ''
-    let refreshError = ''
-    let refreshPromise: Promise<void> | null = null
     let timer: ReturnType<typeof setTimeout> | undefined
     let clock: ReturnType<typeof setInterval> | undefined
     const beforeUpdate = new Set<() => void>()
@@ -76,6 +74,19 @@ export function createAppController({
     let shadowPreparing = false
     let lastSemanticProgress = 0
     let selection: Selection | undefined
+    const feeds = createFeedRefresh({
+        api,
+        repository,
+        now,
+        isOnline,
+        publish,
+        finished() {
+            selection = undefined
+            void prepareShadowItems()
+            publish()
+            schedule()
+        },
+    })
     let view = snapshot()
     const store = writable(view)
 
@@ -107,18 +118,34 @@ export function createAppController({
         const folderItems = folders.map(
             (folder) => api.getFolderItems(folder) as Item[],
         )
+        const feedStatuses = folders.flatMap((folder) =>
+            folder.feeds.map((feed) => {
+                const data = api.getFeedSnapshot(feed.url)
+                return {
+                    id: feed.id,
+                    name: feed.name,
+                    url: feed.url,
+                    pending: feeds.pending(feed.url),
+                    attemptedAt: data?.attemptedAt ?? null,
+                    checkedAt: data?.checkedAt ?? null,
+                    newAt: data?.newAt ?? null,
+                    error: data?.error || '',
+                }
+            }),
+        )
         const columns: Column[] = folders.map((folder, i) => ({
             key: `folder:${folder.id}`,
             title: folder.name,
+            loading: folder.feeds.some((feed) => feeds.pending(feed.url)),
             recommended: false,
             hasFeeds: !!folder.feeds.length,
             cards: folderItems[i].slice(0, MAX_ITEMS_PER_FOLDER).map(card),
             errors: folder.feeds
-                .filter((feed) => api.getFeedError(feed.id))
+                .filter((feed) => api.getFeedSnapshot(feed.url)?.error)
                 .map((feed) => ({
                     id: feed.id,
                     name: feed.name,
-                    message: api.getFeedError(feed.id),
+                    message: api.getFeedSnapshot(feed.url)?.error,
                 })),
         }))
         if (state.settings.showRecommendedColumn && folders.length) {
@@ -134,6 +161,7 @@ export function createAppController({
             columns.unshift({
                 key: 'recommended',
                 title: 'Рекомендуемое',
+                loading: feeds.busy,
                 recommended: true,
                 hasFeeds: folders.some((folder) => folder.feeds.length),
                 errors: [],
@@ -158,8 +186,10 @@ export function createAppController({
             } as Settings,
             columns,
             lastUpdated: state.lastUpdated,
-            refreshing,
-            refreshError,
+            feedStatuses,
+            offline: !isOnline(),
+            refreshing: feeds.busy,
+            refreshError: feeds.error,
             now: timestamp,
         }
     }
@@ -260,7 +290,11 @@ export function createAppController({
         publish()
     })
     const unsubscribeRepository = repository?.subscribe(() => {
-        api.hydrateState(repository.state)
+        const next = repository.state
+        const replaced = view.feedbackGeneration !== next.predictionGeneration
+        if (replaced) cancelRequests()
+        api.hydrateState(next)
+        feeds.reconcile(view.folders, replaced)
         publish()
         schedule()
     })
@@ -269,12 +303,12 @@ export function createAppController({
         if (
             disposed ||
             !host ||
+            feeds.busy ||
             !view.settings.autoRefreshFeeds ||
             !view.folders.some((folder) => folder.feeds.length)
         )
             return
-        const due =
-            Date.parse(view.lastUpdated || '') + AUTO_REFRESH_INTERVAL_MS
+        const due = (feeds.lastAttempt ?? NaN) + AUTO_REFRESH_INTERVAL_MS
         const delay = Number.isFinite(due)
             ? Math.max(0, due - now())
             : AUTO_REFRESH_INTERVAL_MS
@@ -287,9 +321,10 @@ export function createAppController({
     }
     function wakeup() {
         if (disposed) return
-        const last = Date.parse(view.lastUpdated || '')
+        const last = feeds.lastAttempt ?? NaN
         const elapsed = Number.isFinite(last) ? now() - last : Infinity
         if (
+            !feeds.busy &&
             view.settings.autoRefreshFeeds &&
             elapsed >= AUTO_REFRESH_INTERVAL_MS &&
             isOnline() &&
@@ -302,64 +337,17 @@ export function createAppController({
         requests.abort()
         requests = new AbortController()
         generation += 1
-        refreshPromise = null
-        refreshing = false
-        refreshError = ''
+        feeds.cancel()
     }
-    function refresh(): Promise<void> {
-        if (disposed) return Promise.resolve()
-        if (refreshPromise) return refreshPromise
-        if (!view.folders.some((folder) => folder.feeds.length))
-            return Promise.resolve()
-        if (!isOnline()) {
-            refreshError = 'Нет подключения к интернету. Ленты не обновились.'
-            publish()
-            return Promise.resolve()
-        }
-        const requestGeneration = generation
-        refreshing = true
-        refreshError = ''
-        publish()
-        refreshPromise = (async () => {
-            try {
-                const result = await api.refreshAll({signal: requests.signal})
-                if (disposed || requestGeneration !== generation) return
-                const count = (api.getState().folders as Folder[]).flatMap(
-                    (folder: Folder) => folder.feeds,
-                ).length
-                if (count && result.errorsCount >= count)
-                    refreshError =
-                        'Не удалось обновить ленты. Проверьте подключение к интернету.'
-            } catch {
-                if (disposed || requestGeneration !== generation) return
-                refreshError =
-                    'Не удалось обновить ленты. Проверьте подключение к интернету.'
-            } finally {
-                if (requestGeneration !== generation || disposed) return
-                if (repository) {
-                    try {
-                        await repository.updateLocal({
-                            lastUpdated: api.getState().lastUpdated,
-                        })
-                    } catch {
-                        persistenceError =
-                            'Не удалось сохранить время обновления на устройстве.'
-                    }
-                }
-                selection = undefined
-                refreshing = false
-                refreshPromise = null
-                void prepareShadowItems()
-                publish()
-                schedule()
-            }
-        })()
-        return refreshPromise
+    function refresh() {
+        return disposed ? Promise.resolve() : feeds.refresh()
     }
     function online() {
-        refreshError = ''
-        publish()
+        feeds.online()
         wakeup()
+    }
+    function offline() {
+        publish()
     }
     function pageHidden() {
         return host?.document.visibilityState === 'hidden'
@@ -486,6 +474,7 @@ export function createAppController({
         for (const name of ['focus', 'pageshow'] as const)
             host.addEventListener(name, wakeup)
         host.addEventListener('online', online)
+        host.addEventListener('offline', offline)
         host.document.addEventListener('visibilitychange', wakeup)
         clock = setInterval(() => {
             predictions?.tick()
@@ -496,13 +485,14 @@ export function createAppController({
                 store.set(view)
             }
         }, 60000)
-        void refresh()
+        void feeds.start()
         schedule()
     }
     return {
         state: readonly(store),
         start,
         refresh,
+        retryFeeds: feeds.retry,
         beforeUpdate(fn: () => void) {
             beforeUpdate.add(fn)
             return () => {
@@ -541,7 +531,6 @@ export function createAppController({
                 await persist(command('folder.delete', {id}), () =>
                     api.removeFolder(id),
                 )
-                void refresh()
             })
         },
         reorder(ids: string[]) {
@@ -615,15 +604,19 @@ export function createAppController({
                 return {ok: false, error: 'Добавление отменено.'}
             return change<Result>(
                 async () => {
-                    await repository.dispatch(
-                        command('subscription.create', {
-                            id: crypto.randomUUID(),
-                            folderId: input.folderId,
-                            name: input.name,
-                            url,
-                        }),
-                    )
-                    void refresh()
+                    feeds.prepare(url, validation.items!)
+                    try {
+                        await repository.dispatch(
+                            command('subscription.create', {
+                                id: crypto.randomUUID(),
+                                folderId: input.folderId,
+                                name: input.name,
+                                url,
+                            }),
+                        )
+                    } finally {
+                        feeds.forget(url)
+                    }
                     return {ok: true}
                 },
                 {ok: false, error: 'Не удалось сохранить подписку.'},
@@ -660,7 +653,6 @@ export function createAppController({
                                 changes,
                             }),
                         )
-                    if (previous.url !== url) void refresh()
                     return {ok: true, urlChanged: previous.url !== url}
                 },
                 {ok: false, error: 'Не удалось сохранить подписку.'},
@@ -672,7 +664,6 @@ export function createAppController({
                     command('subscription.delete', {id: feedId}),
                     () => api.removeFeed(folderId, feedId),
                 )
-                void refresh()
             })
         },
         favorite(folderId: string, feedId: string, isFavorite: boolean) {
@@ -889,9 +880,7 @@ export function createAppController({
                 return change<Result>(
                     async () => {
                         await repository.replaceGuest(parsed)
-                        cancelRequests()
                         restartPredictions()
-                        void refresh()
                         return {ok: true}
                     },
                     {
@@ -939,7 +928,7 @@ export function createAppController({
             return result
         },
         hideRefreshError() {
-            refreshError = ''
+            feeds.hideError()
             publish()
         },
         exportJson() {
@@ -1040,6 +1029,7 @@ export function createAppController({
                 for (const name of ['focus', 'pageshow'] as const)
                     host.removeEventListener(name, wakeup)
                 host.removeEventListener('online', online)
+                host.removeEventListener('offline', offline)
                 host.document.removeEventListener('visibilitychange', wakeup)
             }
         },

@@ -1,3 +1,4 @@
+import {feedCache} from '../feeds/cache.ts'
 import {get, readonly, writable} from 'svelte/store'
 import {createSupabase, cloudError} from './supabase.ts'
 import {identityFromPhrase, web3SignInUrl} from './identity.ts'
@@ -300,10 +301,12 @@ export function createCloud(
             busy = true
             engine?.stop()
             try {
+                const profile = repository.profile
                 await rpc('delete_profile', {
-                    p_expected: repository.profile.epoch,
+                    p_expected: profile.epoch,
                 })
                 await disconnectLocal()
+                await feedCache(database, profile).prune(new Set(), Date.now())
             } catch (error) {
                 bind(repository)
                 engine?.start()

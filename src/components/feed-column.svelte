@@ -113,11 +113,13 @@
                 class="columns__empty"
                 class:columns__empty--error={column.errors.length > 0}
             >
-                {column.errors.length
-                    ? 'Не удалось загрузить публикации. Попробуйте обновить позже.'
-                    : column.recommended
-                      ? 'Рекомендуемых публикаций пока нет.'
-                      : 'Здесь пока нет публикаций.'}
+                {column.loading
+                    ? 'Загружаем публикации…'
+                    : column.errors.length
+                      ? 'Не удалось загрузить публикации. Попробуйте обновить позже.'
+                      : column.recommended
+                        ? 'Рекомендуемых публикаций пока нет.'
+                        : 'Здесь пока нет публикаций.'}
             </div>
         {:else}
             {#if column.learning}

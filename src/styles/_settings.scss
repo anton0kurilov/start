@@ -80,6 +80,16 @@
     }
 
     &__updated {
+        font-family: inherit;
+        padding: var(--space3) 0;
+        color: var(--colorText);
+        border: 0;
+        background: transparent;
+        cursor: pointer;
+        text-align: left;
+        &:hover span {
+            color: var(--colorText);
+        }
         font-size: var(--fontSizeMd);
         font-weight: var(--fontWeightSemibold);
         line-height: var(--lineHeightNormal);

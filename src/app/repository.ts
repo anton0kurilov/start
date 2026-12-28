@@ -310,7 +310,11 @@ export async function createRepository(
                         cursor: input.cursor,
                         version: profile.version + 1,
                         ...(changedEpoch
-                            ? {nextSequence: 1, deviceId: crypto.randomUUID()}
+                            ? {
+                                  nextSequence: 1,
+                                  deviceId: crypto.randomUUID(),
+                                  lastUpdated: null,
+                              }
                             : {}),
                         ...(changedEpoch || changedLearning
                             ? {
@@ -393,6 +397,7 @@ export async function createRepository(
                     learnerId: crypto.randomUUID(),
                     generation: crypto.randomUUID(),
                     semanticEnabled: Boolean(state.settings.semanticEnabled),
+                    lastUpdated: null,
                 }
                 const entities = legacyEntities(state, observations, next)
                 for (const row of entities)

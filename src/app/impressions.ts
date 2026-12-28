@@ -31,7 +31,7 @@ export function createImpressionTracker(
                                     getCard &&
                                     !document.hidden &&
                                     !document.querySelector(
-                                        '.settings--open, .feedback[open]',
+                                        '.settings--open, dialog[open]',
                                     )
                                 ) {
                                     const column =
@@ -61,7 +61,7 @@ export function createImpressionTracker(
                                             getCard &&
                                             !document.hidden &&
                                             !document.querySelector(
-                                                '.settings--open, .feedback[open]',
+                                                '.settings--open, dialog[open]',
                                             )
                                         )
                                             onShow(getCard())

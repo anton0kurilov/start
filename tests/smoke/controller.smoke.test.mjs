@@ -195,17 +195,22 @@ test('dispose aborts requests and removes lifecycle listeners', async () => {
         },
         refreshAll: ({signal: s}) => {
             signal = s
-            return Promise.resolve({errorsCount: 0})
+            return new Promise((resolve) =>
+                s.addEventListener('abort', () => resolve({errorsCount: 0}), {
+                    once: true,
+                }),
+            )
         },
     }
     const controller = createAppController({api, host: events})
     controller.start()
     controller.start()
-    assert.equal(added, 3)
-    await controller.refresh()
+    assert.equal(added, 4)
+    const pending = controller.refresh()
     controller.dispose()
     controller.dispose()
-    assert.equal(removed, 3)
+    await pending
+    assert.equal(removed, added)
     assert.equal(signal.aborted, true)
     assert.equal(prepared, 0)
 })

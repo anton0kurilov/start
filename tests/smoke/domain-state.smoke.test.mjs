@@ -484,13 +484,6 @@ test('refreshAll keeps the timeout active while reading the feed body', async (t
     globalThis.fetch = async (url, options = {}) => {
         void url
         fetchCalls += 1
-        if (fetchCalls === 1) {
-            return {
-                ok: true,
-                status: 200,
-            }
-        }
-
         return {
             ok: true,
             status: 200,
@@ -538,7 +531,7 @@ test('refreshAll keeps the timeout active while reading the feed body', async (t
         ) {
             await Promise.resolve()
         }
-        assert.equal(fetchCalls, 2)
+        assert.equal(fetchCalls, 1)
         assert.equal(bodyReadStarted, true)
 
         t.mock.timers.tick(FETCH_TIMEOUT)
@@ -1542,7 +1535,7 @@ test('publication filter matches literal title substrings without case and resto
 
     domain.setBlockedTitlePhrases([])
     assert.deepEqual(getTitles(), titles)
-    assert.equal(fetchMock.mock.callCount(), 3)
+    assert.equal(fetchMock.mock.callCount(), 2)
     assert.deepEqual(
         getStoredState(localStorage).settings.blockedTitlePhrases,
         [],
@@ -1597,4 +1590,50 @@ test('resetState restores defaults from storage', async () => {
     assert.deepEqual(domain.getState().clickedItemKeys, [])
     assert.deepEqual(domain.getState().modelState.interactionLog, [])
     assert.deepEqual(domain.getState().settings.blockedTitlePhrases, [])
+})
+
+test('unchanged long feeds and failures preserve the last discovery across cache restoration', async () => {
+    const url = 'https://example.com/feed'
+    const folder = {
+        id: 'f',
+        name: 'News',
+        feeds: [{id: 'rss', name: 'My feed', url}],
+    }
+    const {domain} = await loadFreshDomainModule(
+        createBaseState({folders: [folder]}),
+    )
+    const items = Array.from({length: 105}, (_, i) => ({
+        id: String(i),
+        title: 'Story ' + i,
+        date: new Date(10000 - i),
+        link: url + '/' + i,
+    }))
+    domain.restoreFeeds([
+        {
+            url,
+            items: items.slice(0, 100),
+            checkedAt: 10000,
+            attemptedAt: 10000,
+            newAt: 10000,
+            error: '',
+        },
+    ])
+    await domain.refreshAll({url, prepared: items, now: () => 20000})
+    assert.equal(domain.getFeedSnapshot(url).checkedAt, 20000)
+    assert.equal(domain.getFeedSnapshot(url).newAt, 10000)
+    const original = globalThis.fetch
+    try {
+        globalThis.fetch = async () => new Response('', {status: 503})
+        await domain.refreshAll({url, now: () => 30000})
+        assert.match(domain.getFeedError('rss'), /503/)
+        assert.equal(domain.getFeedSnapshot(url).attemptedAt, 30000)
+        assert.equal(domain.getFeedSnapshot(url).checkedAt, 20000)
+        assert.equal(
+            domain.getState().lastUpdated,
+            new Date(20000).toISOString(),
+        )
+        assert.equal(domain.getFolderItems(folder).length, 105)
+    } finally {
+        globalThis.fetch = original
+    }
 })
