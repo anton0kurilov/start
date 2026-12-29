@@ -1,3 +1,4 @@
+import {checkPopup} from '../fixtures/dialog'
 import {test, expect} from '@playwright/test'
 import {
     initialState,
@@ -48,16 +49,32 @@ test('fast feeds render while slow feeds wait, duplicate URLs share requests, re
     await page.locator('.fab__updated').click()
     const dialog = page.getByRole('dialog')
     await expect(dialog.getByText(/HTTP 503/)).toBeVisible()
+    await expect(dialog.locator('.feed-status__source strong')).toHaveText([
+        'Источник 1',
+    ])
+    await expect(page.locator('[data-refresh-toast]')).toBeHidden()
+    const status = page.locator('.fab__updated')
+    await expect(status.locator('button')).toHaveCSS(
+        'color',
+        await dialog
+            .locator('.feed-status__error')
+            .evaluate((el) => getComputedStyle(el).color),
+    )
     await page.screenshot({
         path: 'output/playwright/feed-status.png',
         animations: 'disabled',
     })
+    await checkPopup(page, 2)
+    await status.click()
     failing = false
     await dialog
         .getByRole('button', {name: 'Повторить для лент с ошибками'})
         .click()
     await expect(slow).toHaveCount(40)
-    await expect(dialog.getByText(/HTTP 503/)).toHaveCount(0)
+    await expect(dialog).toBeHidden()
+    await expect(status).toBeFocused()
+    await expect(status).not.toHaveClass(/--error/)
+    await expect(status.locator('button')).toHaveCount(0)
     expect(calls).toEqual([
         'https://feeds.example/0',
         'https://feeds.example/1',
@@ -91,9 +108,8 @@ test('cached cards survive offline reload, reconnect and HTTP errors without adv
     )
     fail = true
     await page.context().setOffline(false)
-    await expect(page.locator('[data-refresh-toast]')).toContainText(
-        'Не удалось',
-    )
+    await expect(page.locator('[data-last-updated]')).toContainText('Сбой')
+    await expect(page.locator('[data-refresh-toast]')).toBeHidden()
     await expect(cards).toHaveCount(40)
     expect((await storedState(page)).lastUpdated).toBe(checked)
     await expect(page.locator('[data-last-updated]')).toHaveAttribute(
@@ -106,6 +122,8 @@ test('cached cards survive offline reload, reconnect and HTTP errors without adv
         path: 'output/playwright/feed-status-mobile.png',
         animations: 'disabled',
     })
+    await checkPopup(page, 2)
+    await page.locator('.fab__updated').click()
     fail = false
     await page
         .getByRole('button', {name: 'Повторить для лент с ошибками'})
@@ -188,4 +206,35 @@ test('a subscription added during refresh uses its validated RSS immediately', a
         release()
     }
     await expect(page.locator('[data-action=refresh]')).toBeEnabled()
+})
+
+test('retrying one source removes only that source from the open dialog', async ({
+    page,
+}) => {
+    await page.setViewportSize({width: 320, height: 568})
+    // Exercise the backdrop fallback without native light dismiss.
+    await page.addInitScript(() => {
+        Reflect.deleteProperty(HTMLDialogElement.prototype, 'closedBy')
+    })
+    let fail = true
+    await preparePage(page, {state: initialState(2), fail: () => fail})
+    await page.goto('/')
+    const status = page.locator('[data-last-updated]')
+    await expect(status).toHaveText('Сбой обновления')
+    await status.click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.locator('.feed-status__source')).toHaveCount(2)
+    fail = false
+    await dialog
+        .getByRole('button', {name: 'Обновить «Избранный источник»'})
+        .click()
+    await expect(status).toHaveText('Обновлено 1 из 2')
+    await expect(dialog.locator('.feed-status__source strong')).toHaveText([
+        'Источник 1',
+    ])
+    await checkPopup(page, 2)
+    await page.screenshot({
+        path: 'output/playwright/refresh-failed-mobile.png',
+        animations: 'disabled',
+    })
 })

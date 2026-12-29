@@ -4,6 +4,7 @@
     import type {Card, AppViewState, Reaction} from '../app/types'
     import {reactionLabels} from '../app/feedback'
     import Button from './ui/button.svelte'
+    import {dismissOnBackdrop} from '../app/dialog'
     import IconButton from './ui/icon-button.svelte'
     import Icon from './ui/icon.svelte'
 
@@ -43,7 +44,7 @@
             paused ||
             active ||
             view.persistenceError ||
-            view.refreshError
+            view.feedCacheError
         )
             return
         const timer = setTimeout(() => (notice = undefined), 10000)
@@ -84,7 +85,7 @@
     }
 </script>
 
-{#if notice && view.reactions.get(notice.card.itemKey) === notice.value && !view.persistenceError && !view.refreshError}
+{#if notice && view.reactions.get(notice.card.itemKey) === notice.value && !view.persistenceError && !view.feedCacheError}
     {@const action = notice}
     <div
         class="fab__toast fab__toast--feedback"
@@ -114,7 +115,8 @@
 {/if}
 
 <dialog
-    class="feedback"
+    use:dismissOnBackdrop
+    class="popup feedback"
     bind:this={dialog}
     aria-labelledby="feedback-heading"
     onclose={() => {
@@ -137,7 +139,7 @@
                 <IconButton
                     icon="close"
                     label="Закрыть"
-                    class="btn--compact"
+                    class="btn--dialog-icon"
                     onclick={() => dialog.close()}
                 />
             </div>

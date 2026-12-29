@@ -80,27 +80,39 @@
     }
 
     &__updated {
-        font-family: inherit;
-        padding: var(--space3) 0;
-        color: var(--colorText);
-        border: 0;
-        background: transparent;
-        cursor: pointer;
-        text-align: left;
-        &:hover span {
-            color: var(--colorText);
-        }
-        font-size: var(--fontSizeMd);
-        font-weight: var(--fontWeightSemibold);
-        line-height: var(--lineHeightNormal);
         min-width: 0;
+        color: var(--colorAccent);
+        font-size: var(--fontSizeMd);
+        font-weight: var(--fontWeightMedium);
+        line-height: var(--lineHeightNormal);
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
 
-        span {
-            font-weight: var(--fontWeightMedium);
-            color: var(--colorAccent);
+        &--error {
+            color: var(--colorSignalLow);
+        }
+
+        button {
+            display: block;
+            max-width: 100%;
+            padding: var(--space3) 0;
+            border: 0;
+            background: transparent;
+            color: inherit;
+            font: inherit;
+            cursor: pointer;
+            white-space: inherit;
+            overflow: hidden;
+            text-overflow: ellipsis;
+
+            &:hover {
+                text-decoration: underline;
+            }
+
+            &:focus-visible {
+                outline-offset: calc(-1 * var(--focusWidth));
+            }
         }
     }
 
@@ -160,9 +172,8 @@
     &__backdrop {
         position: absolute;
         inset: 0;
-        background: var(--colorBackdrop);
-        -webkit-backdrop-filter: blur(var(--blurSm));
-        backdrop-filter: blur(var(--blurSm));
+        border: 0;
+        padding: 0;
     }
 
     &__panel {
@@ -214,22 +225,6 @@
         flex: 1;
         gap: var(--space2);
         min-width: 0;
-    }
-
-    &__close {
-        width: var(--sizeControlLg);
-        height: var(--sizeControlLg);
-        padding: 0;
-        flex: 0 0 auto;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-    }
-
-    &__close-icon {
-        width: var(--sizeIconMd);
-        height: var(--sizeIconMd);
-        fill: currentColor;
     }
 
     &__brand {
@@ -1058,8 +1053,7 @@ body.settings-is-open {
             }
         }
 
-        &__back,
-        &__close {
+        &__back {
             width: var(--sizeControlTouch);
             height: var(--sizeControlTouch);
             flex: 0 0 auto;

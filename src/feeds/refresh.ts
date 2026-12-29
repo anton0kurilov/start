@@ -35,7 +35,6 @@ export function createFeedRefresh({
     let epoch = 0
     let batch: Promise<void> | undefined
     let completion: Promise<void> | undefined
-    let error = ''
     let cacheError = ''
     let replaceSelection = false
     const cooldown = new Map<string, number>()
@@ -142,7 +141,7 @@ export function createFeedRefresh({
         batchTargets.clear()
         failed.clear()
         batch = completion = undefined
-        error = cacheError = ''
+        cacheError = ''
         replaceSelection = false
         cooldown.clear()
         restoring = reconnect = false
@@ -151,11 +150,9 @@ export function createFeedRefresh({
         if (!targets.size) return Promise.resolve()
         if (!isOnline()) {
             reconnect = true
-            error = 'Нет подключения к интернету. Ленты не обновились.'
             publish()
             return Promise.resolve()
         }
-        error = ''
         if (!batch && !restoring) cacheError = ''
         replaceSelection ||= full
         const pending = queue.add(targets)
@@ -169,10 +166,6 @@ export function createFeedRefresh({
         const current = epoch
         completion = pending.then(async () => {
             if (current !== epoch || pending !== batch) return
-            const active = urls()
-            if (active.size && [...active].every((url) => failed.has(url))) {
-                error = 'Не удалось обновить ленты. Повторите попытку позже.'
-            }
             const lastUpdated = api.getState().lastUpdated
             if (
                 repository &&
@@ -219,8 +212,9 @@ export function createFeedRefresh({
         get busy() {
             return !!batch || restoring
         },
-        get error() {
-            return error || cacheError
+        failed: (url: string) => failed.has(url),
+        get cacheError() {
+            return cacheError
         },
         get restoring() {
             return restoring
@@ -239,8 +233,8 @@ export function createFeedRefresh({
         },
         pending: queue.pending,
         requested: (url: string) => batchTargets.has(url),
-        hideError() {
-            error = cacheError = ''
+        hideCacheError() {
+            cacheError = ''
         },
         prepare(url: string, items: FeedSnapshot['items']) {
             prepared.set(url, items)
@@ -290,7 +284,6 @@ export function createFeedRefresh({
             for (const url of cooldown.keys())
                 if (!active.has(url)) cooldown.delete(url)
             for (const url of failed) if (!active.has(url)) failed.delete(url)
-            if (!failed.size) error = ''
             void cache()
                 ?.prune(active, now())
                 .catch(() => {
@@ -312,7 +305,6 @@ export function createFeedRefresh({
             )
         },
         online() {
-            error = ''
             if (reconnect) {
                 reconnect = false
                 if (!api.getState().settings.autoRefreshFeeds)

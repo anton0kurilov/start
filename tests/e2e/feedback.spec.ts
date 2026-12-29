@@ -1,3 +1,4 @@
+import {checkPopup} from '../fixtures/dialog'
 import {test, expect} from '@playwright/test'
 import {initialState, preparePage, storedState} from '../fixtures/rss.mjs'
 
@@ -23,6 +24,14 @@ for (const width of [1440, 320]) {
             path: `output/playwright/feedback-${width}.png`,
             animations: 'disabled',
         })
+        const icons = dialog.locator('.feedback__actions svg')
+        await expect(icons).toHaveCount(2)
+        expect((await icons.first().boundingBox())!.y).toBe(
+            (await icons.last().boundingBox())!.y,
+        )
+        await checkPopup(page, 1)
+        await expect(indicator).toBeFocused()
+        await indicator.click()
         await page.keyboard.press('Escape')
         await expect(indicator).toBeFocused()
         await indicator.click()

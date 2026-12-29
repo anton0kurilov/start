@@ -3,6 +3,7 @@
     import type {AppController} from '../app/controller'
     import {formatRelativeTime, formatDateTime} from '../scripts/utils.js'
     import Button from './ui/button.svelte'
+    import {dismissOnBackdrop} from '../app/dialog'
     import IconButton from './ui/icon-button.svelte'
     let {
         state: view,
@@ -18,7 +19,7 @@
         children: import('svelte').Snippet
     } = $props()
     let details: HTMLDialogElement
-    let showing = $state(false)
+    let status: HTMLSpanElement
     const sources = $derived(view.feedStatuses)
     const failed = $derived(sources.filter((source) => source.error))
     const requested = $derived(
@@ -48,6 +49,12 @@
             return `Обновлено ${sources.length - failed.length} из ${sources.length}`
         return date ? 'Обновлено ' + date : 'Ещё не обновлялось'
     })
+    $effect(() => {
+        if (!failed.length && details.open) {
+            details.close()
+            status.focus({preventScroll: true})
+        }
+    })
     function time(value: number | null) {
         return value ? formatDateTime(new Date(value)) : '—'
     }
@@ -60,10 +67,10 @@
         role="status"
         aria-live="polite"
         aria-atomic="true"
-        hidden={!view.refreshError && !view.persistenceError}
+        hidden={!view.feedCacheError && !view.persistenceError}
     >
         <div class="fab__toast-text">
-            {view.persistenceError || view.refreshError}
+            {view.persistenceError || view.feedCacheError}
         </div>
         <IconButton
             class="fab__toast-close"
@@ -73,36 +80,42 @@
             onclick={() =>
                 view.persistenceError
                     ? controller.hidePersistenceError()
-                    : controller.hideRefreshError()}
+                    : controller.hideFeedCacheError()}
         />
     </div>
     {@render children()}
-    <button
-        type="button"
+    <span
+        bind:this={status}
         class="fab__updated"
-        aria-haspopup="dialog"
-        title="Статус обновления лент"
-        aria-label={`Статус обновления лент. ${text}`}
-        onclick={() => {
-            showing = true
-            details.showModal()
-        }}
+        class:fab__updated--error={failed.length > 0 || view.offline}
+        role="status"
+        tabindex="-1"
+        data-last-updated
+        data-last-updated-value={view.lastUpdated}
     >
-        <span data-last-updated data-last-updated-value={view.lastUpdated}
-            >{text}</span
-        >
-    </button>
+        {#if failed.length}
+            <button
+                type="button"
+                aria-haspopup="dialog"
+                title="Ленты с ошибками"
+                aria-label={`Статус обновления лент. ${text}`}
+                onclick={() => details.showModal()}>{text}</button
+            >
+        {:else}
+            {text}
+        {/if}
+    </span>
     <dialog
+        use:dismissOnBackdrop
         bind:this={details}
-        onclose={() => (showing = false)}
-        class="feed-status"
+        class="popup feed-status"
         aria-labelledby="feed-status-title"
     >
         <div class="feed-status__header">
-            <h3 id="feed-status-title">Обновление лент</h3>
+            <h3 id="feed-status-title">Ленты с ошибками</h3>
             <IconButton
                 icon="close"
-                class="btn--compact"
+                class="btn--dialog-icon"
                 label="Закрыть"
                 onclick={() => details.close()}
             />
@@ -117,47 +130,43 @@
                 >Повторить для лент с ошибками</Button
             >
         {/if}
-        {#if showing}
-            {#each [...sources].sort((a, b) => Number(!!b.error) - Number(!!a.error)) as source (source.id)}
-                <section class="feed-status__source">
-                    <div class="feed-status__row">
-                        <strong>{source.name}</strong>
-                        <IconButton
-                            icon="refresh"
-                            class="btn--compact"
-                            label={`Обновить «${source.name}»`}
-                            disabled={source.pending || view.offline}
-                            onclick={() => controller.retryFeeds(source.url)}
-                        />
-                    </div>
-                    {#if source.pending}
-                        <div>Обновляем…</div>
-                    {:else if source.error}
-                        <div class="feed-status__error">{source.error}</div>
+        {#each failed as source (source.id)}
+            <section class="feed-status__source">
+                <div class="feed-status__row">
+                    <strong>{source.name}</strong>
+                    <IconButton
+                        icon="refresh"
+                        class="btn--dialog-icon"
+                        label={`Обновить «${source.name}»`}
+                        disabled={source.pending || view.offline}
+                        onclick={() => controller.retryFeeds(source.url)}
+                    />
+                </div>
+                {#if source.pending}
+                    <div>Обновляем…</div>
+                {:else if source.error}
+                    <div class="feed-status__error">{source.error}</div>
+                {/if}
+                <dl>
+                    <dt>Последняя попытка</dt>
+                    <dd>{time(source.attemptedAt)}</dd>
+                    <dt>Успешная проверка</dt>
+                    <dd>{time(source.checkedAt)}</dd>
+                    <dt>Новые материалы</dt>
+                    <dd>{time(source.newAt)}</dd>
+                    {#if source.nextAt !== null && !source.pending}
+                        <dt>Следующая проверка</dt>
+                        <dd>
+                            {source.nextAt > view.now
+                                ? time(source.nextAt)
+                                : view.offline
+                                  ? 'При подключении'
+                                  : 'Скоро'}
+                        </dd>
                     {/if}
-                    <dl>
-                        <dt>Последняя попытка</dt>
-                        <dd>{time(source.attemptedAt)}</dd>
-                        <dt>Успешная проверка</dt>
-                        <dd>{time(source.checkedAt)}</dd>
-                        <dt>Новые материалы</dt>
-                        <dd>{time(source.newAt)}</dd>
-                        {#if source.nextAt !== null && !source.pending}
-                            <dt>Следующая проверка</dt>
-                            <dd>
-                                {source.nextAt > view.now
-                                    ? time(source.nextAt)
-                                    : view.offline
-                                      ? 'При подключении'
-                                      : 'Скоро'}
-                            </dd>
-                        {/if}
-                    </dl>
-                </section>
-            {:else}
-                <p>Нет подписок</p>
-            {/each}
-        {/if}
+                </dl>
+            </section>
+        {/each}
     </dialog>
     <div class="fab__actions">
         <IconButton

@@ -18,7 +18,7 @@ function harness(auto = false) {
             this.scrollTop = top
         },
     }
-    let visible = false
+    let count = 0
     const marks = []
     function card(id) {
         const el = {
@@ -42,7 +42,7 @@ function harness(auto = false) {
     const reading = createReadingPosition(
         column,
         content,
-        (v) => (visible = v),
+        (v) => (count = v),
         (keys) => marks.push(...keys),
         () => auto,
     )
@@ -53,7 +53,7 @@ function harness(auto = false) {
         card,
         reading,
         marks,
-        visible: () => visible,
+        pending: () => count,
     }
 }
 test('reading retains the same anchor and detects new arrivals above', () => {
@@ -64,14 +64,17 @@ test('reading retains the same anchor and detects new arrivals above', () => {
     h.cards.unshift(h.card('new-1'), h.card('new-2'))
     h.reading.restore()
     assert.equal(h.content.scrollTop, 650)
-    assert.equal(h.visible(), true)
+    assert.equal(h.pending(), 2)
+    h.content.scrollTop = 150
+    h.reading.scroll()
+    assert.equal(h.pending(), 1)
 })
 test('reading at top does not show the arrivals notice', () => {
     const h = harness()
     h.reading.capture()
     h.cards.unshift(h.card('new'))
     h.reading.restore()
-    assert.equal(h.visible(), false)
+    assert.equal(h.pending(), 0)
 })
 test('arrivals below the viewport do not show the notice', () => {
     const h = harness()
@@ -80,7 +83,7 @@ test('arrivals below the viewport do not show the notice', () => {
     h.reading.capture()
     h.cards.push(h.card('new'))
     h.reading.restore()
-    assert.equal(h.visible(), false)
+    assert.equal(h.pending(), 0)
 })
 test('fallback keeps offsets when the anchor disappears', () => {
     const h = harness()
@@ -119,10 +122,10 @@ test('read or removed arrivals clear the notice', () => {
     const n = h.card('new')
     h.cards.unshift(n)
     h.reading.restore()
-    assert.equal(h.visible(), true)
+    assert.equal(h.pending(), 1)
     n.visited = true
     h.reading.scroll()
-    assert.equal(h.visible(), false)
+    assert.equal(h.pending(), 0)
 })
 test('scroll-to-top clears notice without marking cards', (t) => {
     const old = globalThis.matchMedia

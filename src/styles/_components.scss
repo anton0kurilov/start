@@ -52,12 +52,50 @@
         }
     }
 
+    &--dialog-icon {
+        width: var(--sizeControlLg);
+        height: var(--sizeControlLg);
+        padding: 0;
+        flex: 0 0 auto;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+
+        @media (max-width: 720px) {
+            width: var(--sizeControlTouch);
+            height: var(--sizeControlTouch);
+        }
+    }
+
     &--compact {
         padding: var(--space3) var(--space4);
         border-radius: var(--radiusMd);
         font-size: var(--fontSizeXs);
         min-height: var(--sizeControlMd);
     }
+}
+
+.popup {
+    width: var(--widthColumn);
+    max-width: calc(100% - 2 * var(--padding));
+    max-height: calc(
+        100svh - var(--safeAreaTop) - var(--safeAreaBottom) - 2 * var(--padding)
+    );
+    padding: 0;
+    color: var(--colorText);
+    background: var(--colorSurface);
+    border: var(--borderWidth) solid var(--colorBorderHover);
+    border-radius: var(--radius2xl);
+    box-shadow: var(--shadowDialog);
+    overscroll-behavior: contain;
+    overflow-wrap: anywhere;
+}
+
+.popup::backdrop,
+.settings__backdrop {
+    background: var(--colorBackdrop);
+    -webkit-backdrop-filter: blur(var(--blurSm));
+    backdrop-filter: blur(var(--blurSm));
 }
 
 .control {

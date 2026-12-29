@@ -63,7 +63,10 @@ test('controller deduplicates refresh and restores pending state on failure', as
     await first
     assert.equal(calls, 1)
     assert.equal(get(controller.state).refreshing, false)
-    assert.match(get(controller.state).refreshError, /Не удалось/)
+    const view = get(controller.state)
+    assert.match(view.feedStatuses[0].error, /Не удалось/)
+    assert.equal(view.columns[0].hasErrors, true)
+    assert.equal(view.feedCacheError, '')
     controller.dispose()
 })
 test('controller reports import errors without replacing state', async () => {

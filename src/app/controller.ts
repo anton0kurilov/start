@@ -163,7 +163,7 @@ export function createAppController({
         const folderItems = folders.map(
             (folder) => api.getFolderItems(folder) as Item[],
         )
-        const feedStatuses = folders.flatMap((folder) =>
+        const statusesByFolder = folders.map((folder) =>
             folder.feeds.map((feed) => {
                 const data = api.getFeedSnapshot(feed.url)
                 return {
@@ -176,24 +176,22 @@ export function createAppController({
                     attemptedAt: data?.attemptedAt ?? null,
                     checkedAt: data?.checkedAt ?? null,
                     newAt: data?.newAt ?? null,
-                    error: data?.error || '',
+                    error:
+                        data?.error ||
+                        (feeds.failed(feed.url)
+                            ? 'Не удалось обновить ленту.'
+                            : ''),
                 }
             }),
         )
         const columns: Column[] = folders.map((folder, i) => ({
             key: `folder:${folder.id}`,
             title: folder.name,
-            loading: folder.feeds.some((feed) => feeds.pending(feed.url)),
+            loading: statusesByFolder[i].some((feed) => feed.pending),
             recommended: false,
             hasFeeds: !!folder.feeds.length,
             cards: folderItems[i].slice(0, MAX_ITEMS_PER_FOLDER).map(card),
-            errors: folder.feeds
-                .filter((feed) => api.getFeedSnapshot(feed.url)?.error)
-                .map((feed) => ({
-                    id: feed.id,
-                    name: feed.name,
-                    message: api.getFeedSnapshot(feed.url)?.error,
-                })),
+            hasErrors: statusesByFolder[i].some((feed) => !!feed.error),
         }))
         if (state.settings.showRecommendedColumn && folders.length) {
             // Don't pin an untrained order while a mature profile is being
@@ -234,7 +232,7 @@ export function createAppController({
                     (item) => !api.isItemVisited(itemKey(item)),
                 ).length,
                 hasFeeds: folders.some((folder) => folder.feeds.length),
-                errors: [],
+                hasErrors: false,
                 learning: learningNotice,
                 cards: items.flatMap((item) => {
                     const group = [item, ...(related.get(item) ?? [])]
@@ -278,10 +276,10 @@ export function createAppController({
             } as Settings,
             columns,
             lastUpdated: state.lastUpdated,
-            feedStatuses,
+            feedStatuses: statusesByFolder.flat(),
             offline: !isOnline(),
             refreshing: feeds.busy,
-            refreshError: feeds.error,
+            feedCacheError: feeds.cacheError,
             now: timestamp,
         }
     }
@@ -1204,8 +1202,8 @@ export function createAppController({
                 await predictions?.discardImport(parsed.predictionGeneration)
             return result
         },
-        hideRefreshError() {
-            feeds.hideError()
+        hideFeedCacheError() {
+            feeds.hideCacheError()
             publish()
         },
         exportJson() {

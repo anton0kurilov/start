@@ -219,9 +219,8 @@
                     </div>
                 </div>
                 <IconButton
-                    class="settings__close"
+                    class="settings__close btn--dialog-icon"
                     icon="close"
-                    iconClass="settings__close-icon"
                     label="Закрыть"
                     onclick={close}
                 />

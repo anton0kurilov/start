@@ -6,7 +6,6 @@
     import FeedCard from './feed-card.svelte'
     import Icon from './ui/icon.svelte'
     import IconButton from './ui/icon-button.svelte'
-    import Button from './ui/button.svelte'
     let {
         column,
         controller,
@@ -21,34 +20,33 @@
     let element: HTMLElement
     let content: HTMLElement
     let reading: ReturnType<typeof createReadingPosition> | undefined
-    let newItems = $state(false)
-    const pending = $derived(column.newRecommendations ?? 0)
-    const canUpdate = $derived(!!pending || !!column.updateAvailable)
-    const notice = $derived.by(() => {
-        if (!pending) return 'Обновить подборку'
-        const form = new Intl.PluralRules('ru').select(pending)
-        if (form === 'one') return pending + ' новая рекомендация'
-        if (form === 'few') return pending + ' новые рекомендации'
-        return pending + ' новых рекомендаций'
-    })
-    let dismissedErrors = $state('')
-    const errorsKey = $derived(
-        column.errors.map((e) => `${e.id}:${e.name}:${e.message}`).join('|'),
+    let newItems = $state(0)
+    const pending = $derived(
+        column.recommended ? (column.newRecommendations ?? 0) : newItems,
     )
+    const notice = $derived.by(() => {
+        if (!pending) return column.updateAvailable ? 'Обновить подборку' : ''
+        const form = new Intl.PluralRules('ru').select(pending)
+        if (column.recommended) {
+            if (form === 'one') return pending + ' новая рекомендация'
+            if (form === 'few') return pending + ' новые рекомендации'
+            return pending + ' новых рекомендаций'
+        }
+        if (form === 'one') return pending + ' новый материал'
+        if (form === 'few') return pending + ' новых материала'
+        return pending + ' новых материалов'
+    })
     const stories = $derived(
         column.cards.flatMap((card) => [card, ...(card.related ?? [])]),
     )
     const allRead = $derived(
         !!stories.length && stories.every((card) => card.visited),
     )
-    $effect(() => {
-        if (!errorsKey) dismissedErrors = ''
-    })
     onMount(() => {
         reading = createReadingPosition(
             element,
             content,
-            (visible) => (newItems = visible),
+            (count) => (newItems = count),
             (keys) => void controller.read(keys, true, 'auto'),
             () => autoRead,
         )
@@ -82,14 +80,6 @@
     data-column-key={column.key}
     onscroll={() => reading?.scroll()}
 >
-    <Button
-        class="columns__new-items-notice"
-        hidden={!newItems || canUpdate}
-        aria-live="polite"
-        aria-label="Новые материалы сверху. Перейти к началу колонки"
-        data-action="scroll-new-items-to-top"
-        onclick={() => reading?.toTop()}>↑ Новые материалы</Button
-    >
     <div
         class="columns__content"
         bind:this={content}
@@ -100,22 +90,24 @@
                 <button
                     class="columns__top-button"
                     type="button"
-                    aria-label={pending
-                        ? notice + '. Показать новую подборку'
-                        : canUpdate
-                          ? notice
-                          : `К началу колонки «${column.title}»`}
+                    aria-label={notice
+                        ? notice +
+                          (column.recommended
+                              ? '. Показать новую подборку'
+                              : '. Перейти к началу колонки')
+                        : `К началу колонки «${column.title}»`}
                     onclick={() => {
                         reading?.toTop()
-                        if (canUpdate) controller.acceptRecommendations()
+                        if (notice && column.recommended)
+                            controller.acceptRecommendations()
                     }}
                     >{#if column.recommended}<Icon
                             name="recommended"
                             class="columns__title-icon"
                         />{/if}<span
                         class="columns__title-label"
-                        class:columns__title-label--pending={canUpdate}
-                        >{column.title}{#if canUpdate}<span
+                        class:columns__title-label--pending={!!notice}
+                        >{column.title}{#if notice}<span
                                 class="columns__new-picks"
                                 aria-live="polite">↑ {notice}</span
                             >{/if}</span
@@ -147,11 +139,11 @@
         {:else if !column.cards.length}
             <div
                 class="columns__empty"
-                class:columns__empty--error={column.errors.length > 0}
+                class:columns__empty--error={column.hasErrors}
             >
                 {column.loading
                     ? 'Загружаем публикации…'
-                    : column.errors.length
+                    : column.hasErrors
                       ? 'Не удалось загрузить публикации. Попробуйте обновить позже.'
                       : column.recommended
                         ? 'Рекомендуемых публикаций пока нет.'
@@ -162,22 +154,6 @@
                 <div class="columns__learning">
                     Пока показываем свежее из ваших подписок. По мере чтения
                     подборка станет точнее.
-                </div>
-            {/if}
-            {#if errorsKey && errorsKey !== dismissedErrors}
-                <div class="columns__notice">
-                    <div class="columns__notice-text">
-                        Ошибка обновления: {column.errors
-                            .map((e) => e.name)
-                            .join(', ')}
-                    </div>
-                    <IconButton
-                        class="columns__notice-close"
-                        icon="close"
-                        iconClass="columns__notice-close-icon"
-                        label="Скрыть ошибку обновления"
-                        onclick={() => (dismissedErrors = errorsKey)}
-                    />
                 </div>
             {/if}
             {#each column.cards as card (card.cardKey)}<FeedCard

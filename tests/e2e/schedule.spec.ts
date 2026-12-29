@@ -48,9 +48,8 @@ test('adaptive intervals survive reload and only due URLs refresh', async ({
     await page.reload()
     await expect(page.locator('.feed__item')).toHaveCount(80)
     await expect(ready).toBeEnabled()
-    await page.locator('.fab__updated').click()
-    await expect(page.getByText('Следующая проверка')).toHaveCount(2)
-    await page.keyboard.press('Escape')
+    await expect(page.locator('.fab__updated')).toContainText('Обновлено')
+    await expect(page.locator('.fab__updated button')).toHaveCount(0)
     expect(calls).toEqual([1, 1])
     await page.clock.fastForward(301000)
     await expect.poll(() => calls).toEqual([2, 1])
@@ -173,11 +172,11 @@ test('failed checks back off across reload, while a retry bypasses the deadline'
         },
     })
     await page.goto('/')
-    const toast = page.locator('[data-refresh-toast]')
-    await expect(toast).toContainText('Не удалось')
+    const status = page.locator('[data-last-updated]')
+    await expect(status).toHaveText('Сбой обновления')
     await page.clock.fastForward(301000)
     await expect.poll(() => calls).toBe(2)
-    await expect(toast).toContainText('Не удалось')
+    await expect(status).toHaveText('Сбой обновления')
     await page.reload()
     await expect(page.locator('.fab__updated')).toHaveText('Сбой обновления')
     await page.clock.fastForward(301000)
@@ -245,4 +244,41 @@ test('a stale tab failing a manual check keeps the other tab’s newest articles
         'data-item-key',
         'https://articles.example/-1',
     )
+})
+
+test('opening new articles leaves pending recommendations in place', async ({
+    page,
+}) => {
+    await page.emulateMedia({reducedMotion: 'reduce'})
+    const state = initialState(1)
+    state.settings.showRecommendedColumn = true
+    state.settings.autoRefreshFeeds = true
+    let extra = 0
+    await preparePage(page, {state, extra: () => extra})
+    await page.goto('/')
+    const picks = page.locator('[data-column-key="recommended"]')
+    const folder = page.locator('[data-column-key="folder:folder-0"]')
+    await expect(picks.locator('.feed__item')).toHaveCount(40)
+    await expect(page.locator('[data-action=refresh]')).toBeEnabled()
+    const content = folder.locator('.columns__content')
+    await content.evaluate((el) => (el.scrollTop = 680))
+    extra = 1
+    await page.clock.fastForward(301000)
+    const arrivals = folder.locator('.columns__header .columns__new-picks')
+    const recommendations = picks.locator(
+        '.columns__header .columns__new-picks',
+    )
+    await expect(arrivals).toHaveText('↑ 1 новый материал')
+    await expect(recommendations).toHaveText('↑ 1 новая рекомендация')
+    await page.screenshot({
+        path: 'output/playwright/new-arrivals.png',
+        animations: 'disabled',
+    })
+    await arrivals.click()
+    await expect(arrivals).toBeHidden()
+    await expect.poll(() => content.evaluate((el) => el.scrollTop)).toBe(0)
+    await expect(recommendations).toBeVisible()
+    await expect(
+        picks.locator('[data-item-key="https://articles.example/-1"]'),
+    ).toHaveCount(0)
 })

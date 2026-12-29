@@ -130,9 +130,8 @@ test('first local render does not wait for network and offline settings work', a
     await expect(
         page.getByRole('heading', {name: 'Дизайн и разработка'}),
     ).toBeVisible()
-    await expect(page.locator('[data-refresh-toast]')).toContainText(
-        'Нет подключения',
-    )
+    await expect(page.locator('[data-last-updated]')).toHaveText('Нет сети')
+    await expect(page.locator('[data-refresh-toast]')).toBeHidden()
     await settings(page)
     await page.getByRole('button', {name: 'Новая колонка', exact: true}).click()
     await page
@@ -244,19 +243,21 @@ test('new items preserve the reading anchor and are not marked read on restore',
     await expect
         .poll(async () => Math.abs((await same.boundingBox())!.y - anchor.top))
         .toBeLessThan(2)
-    await expect(
-        page.getByRole('button', {
-            name: 'Новые материалы сверху. Перейти к началу колонки',
-        }),
-    ).toBeVisible()
+    const notice = content.getByRole('button', {
+        name: '3 новых материала. Перейти к началу колонки',
+    })
+    await expect(notice.locator('.columns__new-picks')).toHaveText(
+        '↑ 3 новых материала',
+    )
+    await page.screenshot({
+        path: 'output/playwright/new-items.png',
+        animations: 'disabled',
+    })
     expect((await stored(page)).visitedItemKeys).not.toContain(
         'https://articles.example/-1',
     )
-    await page
-        .getByRole('button', {
-            name: 'Новые материалы сверху. Перейти к началу колонки',
-        })
-        .click()
+    await notice.click()
+    await expect(notice).toBeHidden()
     await expect.poll(() => content.evaluate((el) => el.scrollTop)).toBe(0)
     expect((await stored(page)).visitedItemKeys).not.toContain(
         'https://articles.example/-1',
@@ -272,15 +273,14 @@ test('partial and complete failures preserve already loaded cards', async ({
     await expect(page.locator('.feed__item')).toHaveCount(40)
     fail = true
     await page.locator('[data-action="refresh"]').click()
-    await expect(page.locator('[data-refresh-toast]')).toContainText(
-        'Не удалось',
-    )
+    await expect(page.locator('[data-last-updated]')).toContainText('Сбой')
+    await expect(page.locator('[data-refresh-toast]')).toBeHidden()
     await expect(page.locator('.feed__item')).toHaveCount(40)
-    await expect(page.locator('.columns__notice')).toBeVisible()
-    await page
-        .getByRole('button', {name: 'Скрыть ошибку обновления', exact: true})
-        .click()
     await expect(page.locator('.columns__notice')).toHaveCount(0)
+    await page.getByRole('button', {name: 'Неинтересно'}).first().click()
+    const toast = page.getByRole('group', {name: 'Ваша оценка'})
+    await toast.getByText('Отменить').click()
+    await expect(toast).toBeHidden()
 })
 
 test('add, validate, rename and favorite subscriptions with form drafts preserved', async ({

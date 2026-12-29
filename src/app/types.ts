@@ -59,7 +59,7 @@ export interface Column {
     updateAvailable?: boolean
     cards: Card[]
     hasFeeds: boolean
-    errors: {id: string; name: string; message: string}[]
+    hasErrors: boolean
 }
 export interface FeedStatus {
     id: string
@@ -95,7 +95,7 @@ export interface AppViewState {
     columns: Column[]
     lastUpdated: string | null
     refreshing: boolean
-    refreshError: string
+    feedCacheError: string
     now: number
 }
 export interface FeedInput {

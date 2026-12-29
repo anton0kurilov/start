@@ -2,7 +2,7 @@
 export function createReadingPosition(
     column: HTMLElement,
     content: HTMLElement,
-    notice: (visible: boolean) => void,
+    notice: (count: number) => void,
     mark: (keys: string[]) => void,
     autoRead: () => boolean,
 ) {
@@ -47,7 +47,7 @@ export function createReadingPosition(
             )
                 pending.delete(k)
         }
-        notice(pending.size > 0)
+        notice(pending.size)
     }
     function capture() {
         if (saved || performance.now() < scrollingToTopUntil) return
@@ -118,7 +118,7 @@ export function createReadingPosition(
         content.scrollTo({top: 0, behavior})
         column.scrollTo({top: 0, behavior})
         pending.clear()
-        notice(false)
+        notice(0)
     }
     baseline()
     return {capture, restore, scroll, toTop, baseline}

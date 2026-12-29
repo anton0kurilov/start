@@ -83,7 +83,7 @@ await page.goto(url)
 await page.locator('.feed__item').first().waitFor()
 fail = true
 await page.locator('[data-action="refresh"]').click()
-await page.locator('[data-refresh-toast]').waitFor()
+await page.locator('.fab__updated--error button').waitFor()
 await page.screenshot({
     path: `${directory}/refresh-error.png`,
     animations: 'disabled',
