@@ -19,6 +19,12 @@ import {
     type Profile,
 } from './sync-types.ts'
 import {itemDigest} from './item-identity.ts'
+import {
+    createTransfer,
+    matchesTransfer,
+    readTransfer,
+    transferRecords,
+} from './profile-transfer.ts'
 
 export async function createRepository(
     database = createLocalDatabase(),
@@ -345,77 +351,89 @@ export async function createRepository(
                 throw new Error('Concurrent synchronization')
             })
         },
-        async replaceGuest(raw: unknown) {
-            if (profile.userId)
+        prepareTransfer(now = Date.now()) {
+            return enqueue(async () => {
+                const source = await database.transferSource(scope)
+                return createTransfer(
+                    source.profile,
+                    source.records,
+                    source.pending,
+                    now,
+                )
+            })
+        },
+        checkTransfer(raw: unknown) {
+            const {file, counts} = readTransfer(raw)
+            return enqueue(async () => {
+                const source = await database.transferSource(scope)
+                return {
+                    counts,
+                    pending: file.pending,
+                    currentPending: source.pending,
+                    source: file.source,
+                    matches: matchesTransfer(
+                        file,
+                        source.profile,
+                        source.records,
+                    ),
+                }
+            })
+        },
+        async replaceGuest(raw: unknown, expectedVersion = profile.version) {
+            if (profile.userId || scope !== 'guest')
                 throw new Error(
                     'Импорт с заменой доступен в локальном профиле. Выйдите из синхронизации перед импортом.',
                 )
             const payload = raw as Record<string, any>
-            const state = normalizeStatePayload(
-                payload.data || payload,
-            ) as DomainState | null
-            if (!state || !Array.isArray((payload.data || payload).folders))
-                throw new Error('Некорректный файл Start.')
-            const data = payload.predictionData
-            if (
-                data &&
-                (data.schemaVersion !== 1 ||
-                    !Array.isArray(data.observations) ||
-                    typeof data.profileId !== 'string')
-            )
-                throw new Error('Неизвестный формат истории прогнозов')
-            const archive =
-                payload.predictionArchive || data?.observations || []
-            if (!Array.isArray(archive))
-                throw new Error('Некорректный архив прогнозов')
-            const observations = archive.map((row: any) => {
-                const normalized = normalizeClickObservation(row)
-                if (
-                    !normalized ||
-                    (!payload.predictionArchive &&
-                        normalized.profileId !== data.profileId)
-                )
-                    throw new Error('Некорректная история прогнозов')
-                return normalized
-            })
-            if (observations.length > 50000)
-                throw new Error('Слишком большая история прогнозов')
-            if (payload.version === 2 && Array.isArray(payload.visitedItemKeys))
-                state.visitedItemKeys = [
-                    ...new Set(
-                        payload.visitedItemKeys.filter(
-                            (key: unknown) =>
-                                typeof key === 'string' && key.length <= 4096,
-                        ),
-                    ),
-                ] as string[]
+            const file =
+                payload.format !== undefined || payload.version === 3
+                    ? readTransfer(payload).file
+                    : undefined
+            const legacy = file ? undefined : legacyImport(payload)
             return enqueue(async () => {
                 await reload()
+                if (profile.version !== expectedVersion)
+                    throw new Error('Профиль изменился во время импорта')
                 const next = {
                     ...profile,
                     version: profile.version + 1,
                     learnerId: crypto.randomUUID(),
                     generation: crypto.randomUUID(),
-                    semanticEnabled: Boolean(state.settings.semanticEnabled),
+                    semanticEnabled:
+                        file?.semanticEnabled ??
+                        Boolean(legacy?.state.settings.semanticEnabled),
                     lastUpdated: null,
                 }
-                const entities = legacyEntities(state, observations, next)
-                for (const row of entities)
-                    if (row.kind === 'observation')
-                        row.data.ownerDeviceId = null
-                await database.setMetadata(
-                    `backup-before-import:${Date.now()}`,
-                    {profile, entities: [...records.values()]},
+                const entities = file
+                    ? transferRecords(file, next.generation)
+                    : legacyEntities(legacy!.state, legacy!.observations, next)
+                if (legacy)
+                    for (const row of entities)
+                        if (row.kind === 'observation')
+                            row.data.ownerDeviceId = null
+                const committed = await database.reconcile(
+                    profile,
+                    next,
+                    [],
+                    entities,
+                    [],
+                    {
+                        previous: [...records.values()],
+                        verify: file
+                            ? (stored, rows) =>
+                                  matchesTransfer(file, stored, rows)
+                            : undefined,
+                    },
                 )
-                if (
-                    !(await database.reconcile(profile, next, [], entities, []))
-                )
+                if (!committed)
                     throw new Error('Профиль изменился во время импорта')
                 profile = next
                 records = recordMap(entities)
                 base = new Map()
                 outbox = []
-                cached = {...state, predictionGeneration: next.generation}
+                cached = legacy
+                    ? {...legacy.state, predictionGeneration: next.generation}
+                    : undefined
                 notify()
             })
         },
@@ -438,3 +456,68 @@ export async function createRepository(
     }
 }
 export type Repository = Awaited<ReturnType<typeof createRepository>>
+
+function legacyImport(payload: Record<string, any>) {
+    if (payload.version !== undefined && ![1, 2].includes(payload.version))
+        throw new Error('Неизвестная версия файла Start.')
+    const raw = payload.data ?? payload
+    const state = normalizeStatePayload(raw, {
+        fullHistory: true,
+    }) as DomainState | null
+    // The legacy normalizer skips malformed rows. An import replaces the
+    // whole profile, so never accept a partially decoded file.
+    const kept = (input: unknown, rows: unknown[]) =>
+        input === undefined ||
+        (Array.isArray(input) && input.length === rows.length)
+    if (
+        !state ||
+        !Array.isArray(raw.folders) ||
+        raw.folders.length !== state.folders.length ||
+        state.folders.some(
+            (folder, i) => !kept(raw.folders[i].feeds, folder.feeds),
+        ) ||
+        !kept(raw.visitedItemKeys, state.visitedItemKeys) ||
+        !kept(raw.clickedItemKeys, state.clickedItemKeys) ||
+        !kept(
+            raw.modelState?.interactionLog,
+            state.modelState.interactionLog,
+        ) ||
+        !kept(
+            raw.settings?.blockedTitlePhrases,
+            state.settings.blockedTitlePhrases,
+        )
+    )
+        throw new Error('Некорректный файл Start.')
+    const data = payload.predictionData
+    if (
+        data &&
+        (data.schemaVersion !== 1 ||
+            !Array.isArray(data.observations) ||
+            typeof data.profileId !== 'string')
+    )
+        throw new Error('Неизвестный формат истории прогнозов')
+    const archive = payload.predictionArchive ?? data?.observations ?? []
+    if (!Array.isArray(archive)) throw new Error('Некорректный архив прогнозов')
+    const seen = new Set<string>()
+    const observations = archive.map((row: any) => {
+        const normalized = normalizeClickObservation(row)
+        if (
+            !normalized ||
+            (!payload.predictionArchive &&
+                normalized.profileId !== data.profileId)
+        )
+            throw new Error('Некорректная история прогнозов')
+        const key = JSON.stringify([normalized.profileId, normalized.itemKey])
+        if (seen.has(key)) throw new Error('Повтор записи в архиве прогнозов')
+        seen.add(key)
+        return normalized
+    })
+    if (payload.predictionArchive && data)
+        for (const row of data.observations)
+            if (
+                row?.profileId !== data.profileId ||
+                !seen.has(JSON.stringify([row.profileId, row.itemKey]))
+            )
+                throw new Error('Неполный архив прогнозов')
+    return {state, observations}
+}

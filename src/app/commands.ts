@@ -6,7 +6,7 @@ import {
     recordObservationDismiss,
     normalizeClickObservation,
 } from '../scripts/click-observations.js'
-import {DEFAULT_SETTINGS} from '../scripts/constants.js'
+import {DEFAULT_SETTINGS, MAX_MODEL_EVENTS} from '../scripts/constants.js'
 import {createDefaultModelState} from '../scripts/model-state.js'
 import {digest, itemDigest} from './item-identity.ts'
 import {
@@ -39,7 +39,7 @@ function requireValue(valid: unknown, code = 'INVALID_COMMAND'): asserts valid {
 }
 
 // JSONB may reorder object keys on sync. Array order still carries meaning.
-function orderedJson(value: unknown) {
+export function orderedJson(value: unknown) {
     return JSON.stringify(value, (_key, item) => {
         if (!item || typeof item !== 'object' || Array.isArray(item))
             return item
@@ -365,7 +365,13 @@ export function domainState(
                 a.data.recordedAt - b.data.recordedAt ||
                 a.id.localeCompare(b.id),
         )
-        .slice(-6000)
+        // The training window must never expire a reader's active preferences.
+        // Superseded and undone reactions are already excluded by rows().
+        .filter(
+            (row, index, list) =>
+                index >= list.length - MAX_MODEL_EVENTS ||
+                isReaction(row.data.type),
+        )
         .map((r) => r.data)
     return {
         folders: rows('folder')

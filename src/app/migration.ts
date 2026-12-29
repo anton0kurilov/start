@@ -54,12 +54,13 @@ export async function readLegacyPredictions(factory: IDBFactory, name: string) {
 export async function migrateLegacy(
     database: LocalDatabase,
     {
-        storage = globalThis.localStorage,
+        storage,
         factory = globalThis.indexedDB,
     }: {storage?: Pick<Storage, 'getItem'>; factory?: IDBFactory} = {},
 ) {
     if ((await database.load('guest')).profile) return
-    const raw = storage?.getItem(STORAGE_KEY) ?? null
+    const raw =
+        (storage ?? globalThis.localStorage)?.getItem(STORAGE_KEY) ?? null
     let state = createDefaultState() as DomainState
     if (raw !== null) {
         const decoded = decodeStoredState(JSON.parse(raw))
@@ -75,7 +76,7 @@ export async function migrateLegacy(
             throw new Error(
                 'Неизвестный формат истории. Исходная копия сохранена.',
             )
-        const normalized = normalizeStatePayload(decoded)
+        const normalized = normalizeStatePayload(decoded, {fullHistory: true})
         if (!normalized) throw new Error('Cannot normalize legacy state')
         state = normalized as DomainState
     }

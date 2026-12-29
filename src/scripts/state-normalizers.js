@@ -27,7 +27,7 @@ export function createDefaultState() {
     }
 }
 
-export function normalizeStatePayload(rawState) {
+export function normalizeStatePayload(rawState, {fullHistory = false} = {}) {
     if (!rawState || typeof rawState !== 'object') {
         return null
     }
@@ -36,9 +36,15 @@ export function normalizeStatePayload(rawState) {
         folders: normalizeFolders(rawState.folders),
         lastUpdated: normalizeIsoDate(rawState.lastUpdated),
         settings: normalizeSettings(rawState.settings),
-        visitedItemKeys: normalizeVisitedItemKeys(rawState.visitedItemKeys),
-        clickedItemKeys: normalizeClickedItemKeys(rawState.clickedItemKeys),
-        modelState: normalizeModelState(rawState.modelState),
+        visitedItemKeys: normalizeVisitedItemKeys(
+            rawState.visitedItemKeys,
+            fullHistory ? Number.MAX_SAFE_INTEGER : MAX_VISITED_ITEMS,
+        ),
+        clickedItemKeys: normalizeVisitedItemKeys(
+            rawState.clickedItemKeys,
+            fullHistory ? Number.MAX_SAFE_INTEGER : MAX_CLICKED_ITEMS,
+        ),
+        modelState: normalizeModelState(rawState.modelState, fullHistory),
         ...(typeof rawState.predictionGeneration === 'string' &&
         /^[a-zA-Z0-9-]{1,100}$/.test(rawState.predictionGeneration)
             ? {predictionGeneration: rawState.predictionGeneration}
@@ -130,7 +136,7 @@ export function normalizeClickedItemKeys(rawKeys) {
     return normalizeVisitedItemKeys(rawKeys, MAX_CLICKED_ITEMS)
 }
 
-export function normalizeModelState(rawModelState) {
+export function normalizeModelState(rawModelState, fullHistory = false) {
     if (!rawModelState || typeof rawModelState !== 'object') {
         return createDefaultModelState()
     }
@@ -138,7 +144,7 @@ export function normalizeModelState(rawModelState) {
     const schemaVersion = Number(rawModelState.schemaVersion || 0)
     const interactionLog =
         schemaVersion === MODEL_STATE_SCHEMA_VERSION
-            ? normalizeInteractionLog(rawModelState.interactionLog)
+            ? normalizeInteractionLog(rawModelState.interactionLog, fullHistory)
             : []
 
     return {
@@ -211,7 +217,7 @@ function normalizeFeed(rawFeed, usedFeedIds) {
     }
 }
 
-function normalizeInteractionLog(rawInteractionLog) {
+function normalizeInteractionLog(rawInteractionLog, fullHistory) {
     if (!Array.isArray(rawInteractionLog)) {
         return []
     }
@@ -236,7 +242,9 @@ function normalizeInteractionLog(rawInteractionLog) {
         return left.type.localeCompare(right.type)
     })
 
-    return normalizedEntries.slice(-MAX_MODEL_EVENTS)
+    return fullHistory
+        ? normalizedEntries
+        : normalizedEntries.slice(-MAX_MODEL_EVENTS)
 }
 
 function normalizeInteractionEvent(rawEntry) {
@@ -287,6 +295,9 @@ function normalizeItemSnapshot(rawSnapshot) {
         source: normalizeText(rawSnapshot.source),
         feedId: normalizeText(rawSnapshot.feedId),
         title: normalizeText(rawSnapshot.title),
+        ...(typeof rawSnapshot.description === 'string' && {
+            description: rawSnapshot.description,
+        }),
         link: normalizeText(rawSnapshot.link),
         publishedAt: normalizeIsoDate(rawSnapshot.publishedAt),
     }

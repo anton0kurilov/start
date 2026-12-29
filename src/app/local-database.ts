@@ -112,6 +112,38 @@ export function createLocalDatabase({
     return {
         open,
         transaction,
+        // A single read transaction also sees commits from tabs whose
+        // BroadcastChannel notification has not arrived yet.
+        transferSource(scope: string) {
+            return transaction<{
+                profile: Profile
+                records: Entity[]
+                pending: number
+            }>(
+                ['profiles', 'records', 'outbox'],
+                'readonly',
+                (tx, result, protect) => {
+                    const profile = tx.objectStore('profiles').get(scope)
+                    const records = tx
+                        .objectStore('records')
+                        .index('scope')
+                        .getAll(scope)
+                    const pending = tx
+                        .objectStore('outbox')
+                        .index('scope')
+                        .count(scope)
+                    pending.onsuccess = protect(() => {
+                        if (!profile.result)
+                            throw new Error('Local profile is unavailable')
+                        result({
+                            profile: profile.result,
+                            records: records.result,
+                            pending: pending.result,
+                        })
+                    })
+                },
+            )
+        },
         async load(scope: string) {
             return transaction<{
                 profile: Profile | undefined
@@ -217,6 +249,10 @@ export function createLocalDatabase({
             base: Entity[],
             records: Entity[],
             outbox: OutboxEntry[],
+            replacement?: {
+                previous: Entity[]
+                verify?: (profile: Profile, records: Entity[]) => boolean
+            },
         ) {
             const snapshot = structuredClone({next, base, records, outbox})
             return transaction<boolean>(
@@ -229,6 +265,14 @@ export function createLocalDatabase({
                             result(false)
                             return
                         }
+                        if (replacement)
+                            tx.objectStore('metadata').put({
+                                key: `backup-before-import:${Date.now()}:${expected.version}`,
+                                value: {
+                                    profile: request.result,
+                                    entities: replacement.previous,
+                                },
+                            })
                         tx.objectStore('profiles').put(snapshot.next)
                         let remaining = 3
                         const afterDelete = protect(() => {
@@ -245,6 +289,22 @@ export function createLocalDatabase({
                                 })
                             for (const row of snapshot.outbox)
                                 tx.objectStore('outbox').put(row)
+                            const verify = replacement?.verify
+                            if (verify) {
+                                const profile = tx
+                                    .objectStore('profiles')
+                                    .get(expected.key)
+                                const written = tx
+                                    .objectStore('records')
+                                    .index('scope')
+                                    .getAll(expected.key)
+                                written.onsuccess = protect(() => {
+                                    if (!verify(profile.result, written.result))
+                                        throw new Error(
+                                            'Profile verification failed',
+                                        )
+                                })
+                            }
                             result(true)
                         })
                         for (const store of ['base', 'records', 'outbox'])

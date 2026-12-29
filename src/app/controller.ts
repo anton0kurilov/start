@@ -1092,6 +1092,16 @@ export function createAppController({
             }
             publish()
         },
+        async prepareTransfer() {
+            if (!repository || disposed) throw new Error('Профиль недоступен')
+            const file = await repository.prepareTransfer(now())
+            if (disposed) throw new Error('Профиль изменился')
+            return file
+        },
+        async checkTransfer(text: string) {
+            if (!repository || disposed) throw new Error('Профиль недоступен')
+            return repository.checkTransfer(JSON.parse(text))
+        },
         async exportBackup() {
             await repository?.flush()
             await learning?.flush()
@@ -1136,7 +1146,21 @@ export function createAppController({
                 },
             }
         },
-        async importBackup(text: string): Promise<Result> {
+        async importBackup(
+            input: string | Pick<File, 'text'>,
+        ): Promise<Result> {
+            const requestGeneration = generation
+            const expectedVersion = repository?.profile.version
+            const text = typeof input === 'string' ? input : await input.text()
+            if (disposed) return {ok: false, error: 'Приложение закрыто.'}
+            if (
+                generation !== requestGeneration ||
+                repository?.profile.version !== expectedVersion
+            )
+                return {
+                    ok: false,
+                    error: 'Профиль изменился за время чтения файла. Проверьте данные и повторите импорт.',
+                }
             if (repository) {
                 let parsed: unknown
                 try {
@@ -1154,7 +1178,7 @@ export function createAppController({
                     }
                 return change<Result>(
                     async () => {
-                        await repository.replaceGuest(parsed)
+                        await repository.replaceGuest(parsed, expectedVersion)
                         restartPredictions()
                         return {ok: true}
                     },
@@ -1164,8 +1188,6 @@ export function createAppController({
                     },
                 )
             }
-            const requestGeneration = generation
-            if (disposed) return {ok: false, error: 'Приложение закрыто.'}
             let parsed
             try {
                 parsed = JSON.parse(text)
