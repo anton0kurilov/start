@@ -1,5 +1,7 @@
 # Подключение Start. к существующему проекту
 
+[Оглавление](../docs/README.md) · [Сценарии профиля](../docs/ux-flows.md)
+
 Код клиента и SQL используют только схемы `start` и `start_private`.
 Auth общий для проекта. Приложение удаляет только собственный профиль и данные,
 сохраняя `auth.users` и данные соседних приложений.
@@ -68,7 +70,7 @@ Variables две переменные для окружения **Production**:
 
 - `npm run check`
 - `npm run test:smoke` — транзакции, миграция, очередь, конфликты и подпись ключа.
-- `npm run test:sync` — точная SQL-миграция в PostgreSQL/PGlite с ролями и RLS.
+- `npm run test:sync` — SQL-миграции в PostgreSQL/PGlite с ролями и RLS.
 - `npm run build && npm run test:e2e` — production-клиент в браузере, включая
   два устройства и потерю ответа после серверного commit. В этих сценариях
   Auth заменён тестовым шлюзом; SQL исполняется настоящим PostgreSQL/PGlite.

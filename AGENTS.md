@@ -7,8 +7,10 @@
 - src/app/ contains TypeScript types, the controller/read-only store, reading geometry,
   folder drag and the shared impression tracker.
 - src/scripts/ keeps the JavaScript domain, RSS, storage, normalizers, model and utils.
-- Components call controller commands; they do not mutate domain state/localStorage.
+- Components call controller commands; they do not write domain state or storage directly.
 - Domain selectors are pure; prepareView explicitly performs scheduled model work.
+- src/feeds/ handles RSS caching and scheduling. src/recommendations/ ranks and groups stories.
+- src/learning/ coordinates training and semantic evaluation.
 - src/styles/base.scss loads _tokens.scss first, then the global component styles.
 - public/assets/icons/ stores the manifest and install assets. dist/ is generated.
 - tests/smoke/ uses node:test; tests/e2e/ uses Playwright with deterministic RSS fixtures.
@@ -47,5 +49,7 @@
 
 ## Data Storage & Configuration
 
-- App state is client-side only (`localStorage`) with JSON import/export support.
+- IndexedDB holds profiles, RSS snapshots and the sync queue. Legacy `localStorage`
+  is a migration source. JSON backup v2 includes prediction history, excluding RSS and credentials.
+- Optional Supabase sync uses the migrations and setup in supabase/README.md.
 - Avoid introducing server-side dependencies without a clear migration plan.
