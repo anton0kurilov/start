@@ -6,9 +6,9 @@
 - src/components/ contains lowercase Svelte 5 components, settings and UI primitives.
 - src/app/ contains TypeScript types, the controller/read-only store, reading geometry,
   folder drag and the shared impression tracker.
-- src/scripts/ keeps the JavaScript domain, RSS, storage, normalizers, model and utils.
+- src/scripts/ keeps the JavaScript domain, RSS, normalizers, model and utils.
 - Components call controller commands; they do not write domain state or storage directly.
-- Domain selectors are pure; prepareView explicitly performs scheduled model work.
+- Domain selectors are pure. The learning coordinator schedules worker training.
 - src/feeds/ handles RSS caching and scheduling. src/recommendations/ ranks and groups stories.
 - src/learning/ coordinates training and semantic evaluation.
 - src/styles/base.scss loads _tokens.scss first, then the global component styles.
@@ -49,7 +49,9 @@
 
 ## Data Storage & Configuration
 
-- IndexedDB holds profiles, RSS snapshots and the sync queue. Legacy `localStorage`
-  is a migration source. JSON backup v2 includes prediction history, excluding RSS and credentials.
+- IndexedDB holds profiles, RSS snapshots, prediction history and the sync queue.
+  The repository owns profile writes. Browser tests seed IndexedDB before startup.
+- Profile backup v3 preserves live records. JSON v2 includes the prediction report.
+  Both exclude RSS snapshots and credentials.
 - Optional Supabase sync uses the migrations and setup in supabase/README.md.
 - Avoid introducing server-side dependencies without a clear migration plan.

@@ -41,7 +41,7 @@ accessibility-аудит на реальных устройствах.
 [controller.ts](../src/app/controller.ts),
 [domain.js](../src/scripts/domain.js),
 [_settings.scss](../src/styles/_settings.scss),
-[storage.js](../src/scripts/storage.js).
+`storage.js` (удалён).
 
 ## Что требует проверки в браузере
 

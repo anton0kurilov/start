@@ -2,10 +2,8 @@ import {refreshIntervals} from '../feeds/schedule.js'
 import {isReaction} from './reactions.js'
 import {
     DEFAULT_SETTINGS,
-    MAX_CLICKED_ITEMS,
     MAX_MODEL_EVENTS,
     MAX_MODEL_FEATURES,
-    MAX_VISITED_ITEMS,
     MODEL_STATE_SCHEMA_VERSION,
     MODEL_VERSION,
 } from './constants.js'
@@ -27,7 +25,7 @@ export function createDefaultState() {
     }
 }
 
-export function normalizeStatePayload(rawState, {fullHistory = false} = {}) {
+export function normalizeStatePayload(rawState) {
     if (!rawState || typeof rawState !== 'object') {
         return null
     }
@@ -36,19 +34,9 @@ export function normalizeStatePayload(rawState, {fullHistory = false} = {}) {
         folders: normalizeFolders(rawState.folders),
         lastUpdated: normalizeIsoDate(rawState.lastUpdated),
         settings: normalizeSettings(rawState.settings),
-        visitedItemKeys: normalizeVisitedItemKeys(
-            rawState.visitedItemKeys,
-            fullHistory ? Number.MAX_SAFE_INTEGER : MAX_VISITED_ITEMS,
-        ),
-        clickedItemKeys: normalizeVisitedItemKeys(
-            rawState.clickedItemKeys,
-            fullHistory ? Number.MAX_SAFE_INTEGER : MAX_CLICKED_ITEMS,
-        ),
-        modelState: normalizeModelState(rawState.modelState, fullHistory),
-        ...(typeof rawState.predictionGeneration === 'string' &&
-        /^[a-zA-Z0-9-]{1,100}$/.test(rawState.predictionGeneration)
-            ? {predictionGeneration: rawState.predictionGeneration}
-            : {}),
+        visitedItemKeys: normalizeKeys(rawState.visitedItemKeys),
+        clickedItemKeys: normalizeKeys(rawState.clickedItemKeys),
+        modelState: normalizeModelState(rawState.modelState, true),
     }
 }
 
@@ -67,10 +55,7 @@ export function normalizeSettings(rawSettings) {
         ...(refreshIntervals.includes(rawSettings.refreshInterval) && {
             refreshInterval: rawSettings.refreshInterval,
         }),
-        showRecommendedColumn: Boolean(
-            rawSettings.showRecommendedColumn ??
-            rawSettings.showFavoritesColumn,
-        ),
+        showRecommendedColumn: Boolean(rawSettings.showRecommendedColumn),
         blockedTitlePhrases: normalizeBlockedTitlePhrases(
             rawSettings.blockedTitlePhrases,
         ),
@@ -106,34 +91,9 @@ export function normalizeIsoDate(value) {
     return date.toISOString()
 }
 
-export function normalizeVisitedItemKeys(
-    rawKeys,
-    maxItems = MAX_VISITED_ITEMS,
-) {
-    if (!Array.isArray(rawKeys)) {
-        return []
-    }
-    const limit =
-        Number.isInteger(maxItems) && maxItems > 0
-            ? maxItems
-            : MAX_VISITED_ITEMS
-    const seen = new Set()
-    const normalized = []
-
-    rawKeys.forEach((itemKey) => {
-        const nextKey = normalizeItemKey(itemKey)
-        if (!nextKey || seen.has(nextKey)) {
-            return
-        }
-        seen.add(nextKey)
-        normalized.push(nextKey)
-    })
-
-    return normalized.length <= limit ? normalized : normalized.slice(-limit)
-}
-
-export function normalizeClickedItemKeys(rawKeys) {
-    return normalizeVisitedItemKeys(rawKeys, MAX_CLICKED_ITEMS)
+function normalizeKeys(rawKeys) {
+    if (!Array.isArray(rawKeys)) return []
+    return [...new Set(rawKeys.map(normalizeItemKey).filter(Boolean))]
 }
 
 export function normalizeModelState(rawModelState, fullHistory = false) {

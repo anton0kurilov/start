@@ -1,6 +1,5 @@
 import {isReaction} from './reactions.js'
 import {
-    MAX_MODEL_EVENTS,
     MAX_MODEL_FEATURES,
     MAX_MODEL_FEATURES_PER_ITEM,
     MODEL_CALIBRATION_EPOCHS,
@@ -105,7 +104,7 @@ export function createDefaultCalibrationArtifacts() {
     }
 }
 
-export function buildModelItemSnapshot(itemMeta) {
+function buildModelItemSnapshot(itemMeta) {
     const publishedAt = normalizePublishedAt(itemMeta?.date || itemMeta?.publishedAt)
     return {
         source: normalizeText(itemMeta?.source),
@@ -114,32 +113,6 @@ export function buildModelItemSnapshot(itemMeta) {
         link: normalizeText(itemMeta?.link),
         publishedAt,
     }
-}
-
-export function appendModelEvent(modelState, event) {
-    if (!modelState || typeof modelState !== 'object') {
-        return false
-    }
-    const normalizedEvent = normalizeEvent(event)
-    if (!normalizedEvent) {
-        return false
-    }
-    const nextLog = Array.isArray(modelState.interactionLog)
-        ? [...modelState.interactionLog, normalizedEvent]
-        : [normalizedEvent]
-    nextLog.sort((left, right) => {
-        const recordedAtDelta = left.recordedAt - right.recordedAt
-        if (recordedAtDelta !== 0) {
-            return recordedAtDelta
-        }
-        const itemKeyDelta = left.itemKey.localeCompare(right.itemKey)
-        if (itemKeyDelta !== 0) {
-            return itemKeyDelta
-        }
-        return left.type.localeCompare(right.type)
-    })
-    modelState.interactionLog = nextLog.slice(-MAX_MODEL_EVENTS)
-    return true
 }
 
 export function rebuildModelState(modelState, now = Date.now()) {
@@ -221,14 +194,6 @@ export function nextWeakNegativeAt(interactionLog, after) {
         if (due > after) earliest = Math.min(earliest, due)
     }
     return earliest
-}
-
-export function hasPendingWeakNegativeTransitions(
-    modelState,
-    now = Date.now(),
-) {
-    const trainedAt = normalizeTimestamp(modelState?.modelArtifacts?.trainedAt)
-    return nextWeakNegativeAt(modelState?.interactionLog, trainedAt || 0) <= now
 }
 
 export function isCalibrationReadyForDisplay(

@@ -1,11 +1,6 @@
 import {test, expect, type Page} from '@playwright/test'
 import {readFile} from 'node:fs/promises'
-import {
-    initialState,
-    feedXml,
-    fixedTime,
-    storedState,
-} from '../fixtures/rss.mjs'
+import {initialState, preparePage, storedState} from '../fixtures/rss.mjs'
 
 async function history(page: Page) {
     return (await storedState(page)).observations
@@ -14,17 +9,7 @@ async function history(page: Page) {
 test('click history survives reload and preserves click followed by dismiss', async ({
     page,
 }) => {
-    await page.clock.install({time: fixedTime})
-    await page.addInitScript((state) => {
-        if (!localStorage.getItem('start:rss:v1'))
-            localStorage.setItem('start:rss:v1', JSON.stringify(state))
-    }, initialState(1))
-    await page.route('https://cors.kurilov.workers.dev/**', (route) =>
-        route.fulfill({
-            contentType: 'application/xml',
-            body: feedXml(),
-        }),
-    )
+    await preparePage(page, {state: initialState(1)})
     await page.goto('/')
     await expect
         .poll(async () => (await history(page)).length)

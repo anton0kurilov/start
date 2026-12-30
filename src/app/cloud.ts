@@ -62,8 +62,8 @@ export function createCloud(
     }
     async function accountRepository(userId: string) {
         const key = `user:${userId}`
-        if (!(await database.load(key)).profile)
-            await database.initialize(newProfile(key, userId), [])
+        if ((await database.profileVersion(key)) === undefined)
+            await database.initialize(newProfile(key, userId))
         return createRepository(database, key)
     }
     async function switchTo(next: Repository) {

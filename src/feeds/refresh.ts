@@ -21,7 +21,7 @@ export function createFeedRefresh({
     finished,
 }: {
     api: typeof domain
-    repository?: Repository
+    repository: Repository
     now: () => number
     isOnline: () => boolean
     visible: () => boolean
@@ -29,9 +29,7 @@ export function createFeedRefresh({
     finished: (replaceSelection: boolean) => void
 }) {
     const urls = () => urlsOf(api.getState().folders as Folder[])
-    const cache = () =>
-        repository?.database &&
-        feedCache(repository.database, repository.profile)
+    const cache = () => feedCache(repository.database, repository.profile)
     let epoch = 0
     let batch: Promise<void> | undefined
     let completion: Promise<void> | undefined
@@ -61,7 +59,7 @@ export function createFeedRefresh({
             api.getState().settings.autoRefreshFeeds
         if (!allowed()) return
         const storage = cache()
-        if (storage && repository && globalThis.navigator?.locks) {
+        if (globalThis.navigator?.locks) {
             const name =
                 'start:rss:' + repository.profile.generation + ':' + url
             try {
@@ -118,7 +116,7 @@ export function createFeedRefresh({
         const snapshot = api.getFeedSnapshot(url)
         if (snapshot && !signal.aborted) {
             try {
-                const [merged] = (await cache()?.save(snapshot, now())) ?? []
+                const [merged] = await cache().save(snapshot, now())
                 if (merged && !signal.aborted) {
                     api.restoreFeeds([merged])
                     if (merged.error) failed.add(url)
@@ -167,11 +165,7 @@ export function createFeedRefresh({
         completion = pending.then(async () => {
             if (current !== epoch || pending !== batch) return
             const lastUpdated = api.getState().lastUpdated
-            if (
-                repository &&
-                lastUpdated &&
-                repository.profile.lastUpdated !== lastUpdated
-            ) {
+            if (lastUpdated && repository.profile.lastUpdated !== lastUpdated) {
                 try {
                     await repository.updateLocal({lastUpdated})
                 } catch {
@@ -245,22 +239,20 @@ export function createFeedRefresh({
         async start() {
             const current = epoch
             const storage = cache()
-            if (storage) {
-                restoring = true
-                publish()
-                try {
-                    const entries = await storage.load(urls(), now())
-                    if (current !== epoch) return
-                    api.restoreFeeds(entries)
-                    for (const entry of entries)
-                        if (entry.error) failed.add(entry.url)
-                } catch {
-                    if (current !== epoch) return
-                    cacheError = 'Не удалось открыть сохранённые ленты.'
-                }
-                restoring = false
-                publish()
+            restoring = true
+            publish()
+            try {
+                const entries = await storage.load(urls(), now())
+                if (current !== epoch) return
+                api.restoreFeeds(entries)
+                for (const entry of entries)
+                    if (entry.error) failed.add(entry.url)
+            } catch {
+                if (current !== epoch) return
+                cacheError = 'Не удалось открыть сохранённые ленты.'
             }
+            restoring = false
+            publish()
             if (!api.getState().settings.autoRefreshFeeds)
                 return request(urls())
         },
@@ -285,7 +277,7 @@ export function createFeedRefresh({
                 if (!active.has(url)) cooldown.delete(url)
             for (const url of failed) if (!active.has(url)) failed.delete(url)
             void cache()
-                ?.prune(active, now())
+                .prune(active, now())
                 .catch(() => {
                     if (current === epoch) {
                         cacheError = 'Не удалось очистить сохранённые ленты.'

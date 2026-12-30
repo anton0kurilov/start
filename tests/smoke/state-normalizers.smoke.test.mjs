@@ -3,16 +3,12 @@ import assert from 'node:assert/strict'
 
 import {
     createDefaultState,
-    normalizeClickedItemKeys,
     normalizeModelState,
     normalizeSettings,
     normalizeStatePayload,
-    normalizeVisitedItemKeys,
 } from '../../src/scripts/state-normalizers.js'
 import {
-    MAX_CLICKED_ITEMS,
     MAX_MODEL_EVENTS,
-    MAX_VISITED_ITEMS,
     MODEL_STATE_SCHEMA_VERSION,
     MODEL_VERSION,
 } from '../../src/scripts/constants.js'
@@ -94,22 +90,15 @@ test('createDefaultState returns complete base shape', () => {
     })
 })
 
-test('normalizeVisitedItemKeys deduplicates and trims to limit', () => {
-    const input = ['a', 'a', 'b', 'c', 'd']
-    const normalized = normalizeVisitedItemKeys(input, 3)
-    assert.deepEqual(normalized, ['b', 'c', 'd'])
-})
-
-test('normalizeClickedItemKeys uses dedicated clicked limit', () => {
-    const input = Array.from(
-        {length: MAX_CLICKED_ITEMS + 2},
-        (_, index) => `item-${index}`,
-    )
-    const normalized = normalizeClickedItemKeys(input)
-
-    assert.equal(normalized.length, MAX_CLICKED_ITEMS)
-    assert.equal(normalized[0], 'item-2')
-    assert.equal(normalized.at(-1), `item-${MAX_CLICKED_ITEMS + 1}`)
+test('profile import preserves long histories and deduplicates trimmed identifiers', () => {
+    const keys = Array.from({length: 4100}, (_, i) => 'article-' + i)
+    const input = [' article-0 ', ...keys, '']
+    const normalized = normalizeStatePayload({
+        visitedItemKeys: input,
+        clickedItemKeys: input,
+    })
+    assert.deepEqual(normalized.visitedItemKeys, keys)
+    assert.deepEqual(normalized.clickedItemKeys, keys)
 })
 
 test('normalizeModelState sanitizes interaction log and ignores invalid schema', () => {
@@ -227,7 +216,7 @@ test('normalizeStatePayload sanitizes malformed payload and drops legacy scorer 
         settings: {
             autoMarkReadOnScroll: 'yes',
             autoRefreshFeeds: 1,
-            showFavoritesColumn: 'enabled',
+            showRecommendedColumn: 'enabled',
             useClickModelV2: true,
         },
         visitedItemKeys: ['a', 'a', 'b'],
@@ -294,15 +283,4 @@ test('normalizeSettings trims filter phrases and removes empty, invalid and dupl
     const firstState = createDefaultState()
     firstState.settings.blockedTitlePhrases.push('temporary')
     assert.deepEqual(createDefaultState().settings.blockedTitlePhrases, [])
-})
-
-test('normalizeVisitedItemKeys falls back to MAX_VISITED_ITEMS for bad limit', () => {
-    const input = Array.from(
-        {length: MAX_VISITED_ITEMS + 1},
-        (_, index) => `visited-${index}`,
-    )
-    const normalized = normalizeVisitedItemKeys(input, 0)
-
-    assert.equal(normalized.length, MAX_VISITED_ITEMS)
-    assert.equal(normalized[0], 'visited-1')
 })

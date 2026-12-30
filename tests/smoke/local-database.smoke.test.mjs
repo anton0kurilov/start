@@ -2,12 +2,13 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {IDBFactory, IDBKeyRange} from 'fake-indexeddb'
 import {createLocalDatabase} from '../../src/app/local-database.ts'
-import {createRepository} from '../../src/app/repository.ts'
+import {
+    createRepository,
+    openActiveRepository,
+} from '../../src/app/repository.ts'
 import {newProfile} from '../../src/app/sync-types.ts'
 import {command} from '../../src/app/commands.ts'
-import {migrateLegacy} from '../../src/app/migration.ts'
-import {repositoryPredictionStorage} from '../../src/app/repository-predictions.ts'
-import {finalizeClickObservations} from '../../src/scripts/click-observations.js'
+import {createPredictions} from '../../src/app/predictions.ts'
 import {IDBObjectStore} from 'fake-indexeddb'
 
 globalThis.IDBKeyRange = IDBKeyRange
@@ -158,38 +159,110 @@ test('an account reset archives stale commands instead of restoring deleted data
     )
 })
 
-test('legacy migration is idempotent and leaves its source unchanged', async (t) => {
-    const factory = new IDBFactory(),
-        database = createLocalDatabase({factory})
-    t.after(() => database.close())
-    const raw = JSON.stringify({
-        folders: [{id: 'legacy', name: 'Старое', feeds: []}],
-        visitedItemKeys: ['https://example.com/one'],
-    })
-    let reads = 0
-    const storage = {
-        getItem: () => {
-            reads++
-            return raw
-        },
-    }
-    await migrateLegacy(database, {storage, factory})
-    await migrateLegacy(database, {storage, factory})
-    const loaded = await database.load('guest')
-    assert.equal(reads, 1)
-    assert.equal(loaded.records.filter((r) => r.kind === 'folder').length, 1)
-    assert.equal((await database.getMetadata('legacy-backup')).raw, raw)
-    assert.equal(loaded.outbox.length, 0)
+test('startup loads only one profile and falls back to guest if the selected profile is gone', async (t) => {
+    const {database, repository} = await setup(t, 'user:one')
+    await repository.dispatch(
+        command('folder.create', {id: 'cloud', name: 'Облако'}),
+    )
+    await database.setMetadata('active-profile', 'user:one')
+    const load = t.mock.method(database, 'load')
+    const selected = await openActiveRepository(database)
+    t.after(() => selected.close())
+    assert.equal(selected.state.folders[0].id, 'cloud')
+    assert.deepEqual(
+        load.mock.calls.map((call) => call.arguments[0]),
+        ['user:one'],
+    )
+    assert.equal(await database.profileVersion('guest'), undefined)
+    await database.setMetadata('active-profile', 'user:missing')
+    const guest = await openActiveRepository(database)
+    t.after(() => guest.close())
+    assert.equal(guest.profile.key, 'guest')
+    assert.deepEqual(guest.state.folders, [])
+    assert.equal(load.mock.callCount(), 2)
 })
 
-test('corrupt legacy state cannot silently migrate into an empty profile', async (t) => {
-    const factory = new IDBFactory(),
-        database = createLocalDatabase({factory})
+test('an update received during startup is applied after loading the profile', async (t) => {
+    const {database, repository} = await setup(t)
+    const original = database.getMetadata
+    let channel
+    const previous = globalThis.BroadcastChannel
+    globalThis.BroadcastChannel = class {
+        constructor() {
+            channel = this
+        }
+        close() {}
+    }
+    t.after(() => {
+        globalThis.BroadcastChannel = previous
+    })
+    t.mock.method(database, 'getMetadata', async (key) => {
+        if (key === 'model-cache:guest') {
+            await repository.dispatch(
+                command('folder.create', {
+                    id: 'remote',
+                    name: 'Вторая вкладка',
+                }),
+            )
+            channel.onmessage({data: {version: repository.profile.version}})
+        }
+        return original(key)
+    })
+    const other = await createRepository(database)
+    t.after(() => other.close())
+    await other.flush()
+    assert.equal(other.state.folders[0].id, 'remote')
+})
+
+test('two first launches initialize a single guest without reading web storage', async (t) => {
+    const database = createLocalDatabase({factory: new IDBFactory()})
     t.after(() => database.close())
-    await assert.rejects(
-        migrateLegacy(database, {factory, storage: {getItem: () => '{broken'}}),
-    )
-    assert.equal((await database.load('guest')).profile, undefined)
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+    let accesses = 0
+    Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        get() {
+            accesses++
+            throw new Error('blocked')
+        },
+    })
+    t.after(() => {
+        if (previous)
+            Object.defineProperty(globalThis, 'localStorage', previous)
+        else delete globalThis.localStorage
+    })
+    const tabs = await Promise.all([
+        openActiveRepository(database),
+        openActiveRepository(database),
+    ])
+    t.after(() => tabs.forEach((tab) => tab.close()))
+    assert.deepEqual(tabs[0].profile, tabs[1].profile)
+    assert.equal(accesses, 0)
+})
+
+test('empty pulls do not rewrite the profile or data, but a rejection still retires a pending command', async (t) => {
+    const {repository, database} = await setup(t, 'user:one')
+    const cmd = command('folder.create', {id: 'local', name: 'Лента'})
+    await repository.dispatch(cmd)
+    const version = repository.profile.version
+    const writes = t.mock.method(database, 'reconcile')
+    const pull = {
+        epoch: '1',
+        learningEpoch: 'learning-1',
+        cursor: '0',
+        changes: [],
+    }
+    await repository.reconcile(pull)
+    assert.equal(repository.profile.version, version)
+    assert.equal(writes.mock.callCount(), 0)
+    assert.equal(repository.pending.length, 1)
+    await repository.reconcile({
+        ...pull,
+        receipts: [{op_id: cmd.op_id, status: 'rejected'}],
+    })
+    assert.equal(repository.pending.length, 0)
+    assert.deepEqual(repository.state.folders, [])
+    assert.equal(writes.mock.callCount(), 1)
 })
 
 test('quota failure during a snapshot replacement rolls back deletions and the cursor', async (t) => {
@@ -292,19 +365,17 @@ test('maturation queued with a click observes the latest atomic click and keeps 
             expected: '0',
         })
     await repository.dispatch(signal('exposure', 1000))
-    const storage = repositoryPredictionStorage(
+    const service = createPredictions({
         repository,
-        () => 86401001,
-    )({dbName: 'unused'})
+        now: () => 86401001,
+        onStatus() {},
+    })
     const click = repository.dispatch(signal('click', 2000))
-    const maturation = storage.updateObservation(
-        'story',
-        (latest) => finalizeClickObservations([latest], 86401001)[0],
-    )
-    await Promise.all([click, maturation])
+    service.start()
+    await Promise.all([click, service.observations()])
     assert.equal(repository.observations()[0].clickAt, 2000)
     assert.equal(repository.observations()[0].outcome, 1)
-    storage.close()
+    service.dispose()
 })
 
 test('a delayed snapshot cannot roll back a newer cursor or reintroduce an old generation', async (t) => {

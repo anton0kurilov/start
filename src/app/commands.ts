@@ -64,7 +64,25 @@ export function applyCommand(
     cmd: Command,
     revision = cmd.op_id,
 ) {
+    return applyToDraft(new Map(input), cmd, revision)
+}
+
+// A batch commits atomically. Copy the map once, even if many observations
+// reached their deadline while the application was closed.
+export function applyCommands(input: EntityMap, commands: Command[]) {
     const records = new Map(input)
+    const effects: Entity[] = []
+    const applied: Command[] = []
+    for (const cmd of commands) {
+        const result = applyToDraft(records, cmd, cmd.op_id)
+        if (!result.effects.length) continue
+        effects.push(...result.effects)
+        applied.push(cmd)
+    }
+    return {records, effects, applied}
+}
+
+function applyToDraft(records: EntityMap, cmd: Command, revision: string) {
     const effects: Entity[] = []
     const p = cmd.payload
     function get(kind: EntityKind, id: string, optional = false) {
@@ -471,7 +489,7 @@ export function legacyEntities(
             `${observation.profileId}:${itemDigest(observation.itemKey)}`,
             {
                 observation,
-                ownerDeviceId: profile?.deviceId || null,
+                ownerDeviceId: null,
                 generation: profile?.generation,
             },
         )

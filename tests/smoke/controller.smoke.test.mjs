@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {get} from 'svelte/store'
+import {createDefaultState} from '../../src/scripts/state-normalizers.js'
 import * as domain from '../../src/scripts/domain.js'
 import {createAppController} from '../../src/app/controller.ts'
 
@@ -18,20 +19,32 @@ function setup(overrides = {}) {
     const api = {
         ...domain,
         getState: () => data,
-        prepareView: () => false,
-        createFolder: (name) => {
-            data.folders.push({id: 'new', name, feeds: []})
-        },
         ...overrides,
     }
-    const controller = createAppController({api, host: null})
+    const repository = {
+        profile: {version: 0},
+        state: createDefaultState(),
+        subscribe: () => () => {},
+        async dispatch(cmd) {
+            if (cmd.type === 'folder.create')
+                data.folders.push({
+                    id: cmd.payload.id,
+                    name: cmd.payload.name,
+                    feeds: [],
+                })
+        },
+        async replaceGuest() {
+            throw new Error('Storage failure')
+        },
+    }
+    const controller = createAppController({api, repository, host: null})
     return {controller, data, api}
 }
 test('controller publishes detached UI state through a read-only store', async () => {
     const {controller, data} = setup()
     const previous = get(controller.state)
     assert.equal(controller.state.set, undefined)
-    assert.equal(await controller.createFolder(' Design '), 'new')
+    assert.ok(await controller.createFolder(' Design '))
     assert.equal(previous.folders.length, 0)
     assert.equal(get(controller.state).folders[0].name, 'Design')
     get(controller.state).folders[0].name = 'outside'
@@ -70,16 +83,9 @@ test('controller deduplicates refresh and restores pending state on failure', as
     controller.dispose()
 })
 test('controller reports import errors without replacing state', async () => {
-    let calls = 0
-    const {controller} = setup({
-        importState: () => {
-            calls++
-            return {ok: true}
-        },
-    })
-    assert.equal((await controller.importJson('{')).ok, false)
-    assert.equal((await controller.importJson('{}')).ok, false)
-    assert.equal(calls, 0)
+    const {controller} = setup()
+    assert.equal((await controller.importBackup('{')).ok, false)
+    assert.equal((await controller.importBackup('{}')).ok, false)
     assert.equal(get(controller.state).folders.length, 0)
     controller.dispose()
 })
@@ -88,7 +94,6 @@ test('storage failure reports an actionable import error and keeps refresh runni
     let signal
     let calls = 0
     const {controller, data} = setup({
-        importState: () => ({ok: false, error: 'storage'}),
         refreshAll: (options) => {
             calls++
             signal = options.signal
@@ -105,9 +110,9 @@ test('storage failure reports an actionable import error and keeps refresh runni
     await controller.createFolder('Other')
     const pending = controller.refresh()
     const before = get(controller.state)
-    const result = await controller.importJson(JSON.stringify({folders: []}))
+    const result = await controller.importBackup(JSON.stringify({folders: []}))
     assert.equal(result.ok, false)
-    assert.match(result.error, /Не удалось сохранить данные на устройстве/)
+    assert.match(result.error, /Текущие данные сохранены/)
     assert.deepEqual(get(controller.state).folders, before.folders)
     assert.equal(get(controller.state).refreshing, true)
     assert.equal(signal.aborted, false)
@@ -115,18 +120,6 @@ test('storage failure reports an actionable import error and keeps refresh runni
     resolve({errorsCount: 0})
     await pending
     assert.equal(get(controller.state).refreshing, false)
-    controller.dispose()
-})
-test('selectors do not prepare or persist the model during snapshots', async () => {
-    let prepared = 0
-    const {controller} = setup({
-        prepareView: () => {
-            prepared++
-            return true
-        },
-    })
-    await controller.createFolder('One')
-    assert.equal(prepared, 0)
     controller.dispose()
 })
 test('disposing prevents late async responses from publishing', async () => {
@@ -159,8 +152,7 @@ test('dispose aborts requests and removes lifecycle listeners', async () => {
     events.document = new EventTarget()
     events.document.visibilityState = 'visible'
     let added = 0,
-        removed = 0,
-        prepared = 0
+        removed = 0
     const add = events.addEventListener.bind(events),
         remove = events.removeEventListener.bind(events)
     events.addEventListener = (...args) => {
@@ -192,10 +184,6 @@ test('dispose aborts requests and removes lifecycle listeners', async () => {
     const api = {
         ...domain,
         getState: () => data,
-        prepareView: () => {
-            prepared++
-            return false
-        },
         refreshAll: ({signal: s}) => {
             signal = s
             return new Promise((resolve) =>
@@ -205,7 +193,17 @@ test('dispose aborts requests and removes lifecycle listeners', async () => {
             )
         },
     }
-    const controller = createAppController({api, host: events})
+    const controller = createAppController({
+        api,
+        host: events,
+        repository: {
+            profile: {},
+            state: createDefaultState(),
+            subscribe: () => () => {},
+            dispatch: async () => {},
+            database: {},
+        },
+    })
     controller.start()
     controller.start()
     assert.equal(added, 4)
@@ -215,7 +213,6 @@ test('dispose aborts requests and removes lifecycle listeners', async () => {
     await pending
     assert.equal(removed, added)
     assert.equal(signal.aborted, true)
-    assert.equal(prepared, 0)
 })
 
 test('backup exports the durable prediction archive before the background service starts', async () => {
@@ -225,6 +222,7 @@ test('backup exports the durable prediction archive before the background servic
     ]
     let flushed = false
     const repository = {
+        state: createDefaultState(),
         profile: {learnerId: 'learner-current'},
         subscribe: () => () => {},
         flush: async () => {
@@ -262,6 +260,7 @@ test('failed background maturation does not block export of saved history', asyn
     })
     let attempts = 0
     const repository = {
+        state: createDefaultState(),
         profile: {learnerId: 'learner'},
         subscribe: () => () => {},
         flush: async () => {},
@@ -271,10 +270,7 @@ test('failed background maturation does not block export of saved history', asyn
             throw new Error('Background write failed')
         },
     }
-    const {api} = setup({
-        ensurePredictionGeneration: () => 'generation',
-        exportState: () => ({version: 1, folders: []}),
-    })
+    const api = {...domain, exportState: () => ({version: 1, folders: []})}
     const controller = createAppController({
         api,
         repository,
@@ -306,6 +302,7 @@ test('manual refresh extends a partial batch and rebuilds recommendations only o
         resolve = new Map()
     const folders = [{feeds: ['a', 'b', 'c'].map((url) => ({url}))}]
     const feeds = createFeedRefresh({
+        repository: {profile: {}},
         api: {
             getState: () => ({folders, settings: {autoRefreshFeeds: true}}),
             getFeedSnapshot: () => undefined,
@@ -322,6 +319,10 @@ test('manual refresh extends a partial batch and rebuilds recommendations only o
         finished: (full) => finished.push(full),
     })
     const pending = feeds.automatic(new Set(['a', 'b']))
+    // Scheduled checks may first acquire a per-source browser lock.
+    for (let i = 0; i < 100 && resolve.size < 2; i++)
+        await new Promise((done) => setImmediate(done))
+    assert.equal(resolve.size, 2)
     resolve.get('a')()
     await new Promise((done) => setImmediate(done))
     assert.equal(feeds.refresh(), pending)
@@ -338,6 +339,7 @@ test('marking a large group uses one transaction and unique keys within the prot
     const app = createAppController({
         host: null,
         repository: {
+            state: createDefaultState(),
             subscribe: () => () => {},
             readVersion: () => 'v1',
             async dispatch(commands) {

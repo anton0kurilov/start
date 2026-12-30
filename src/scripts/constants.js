@@ -1,11 +1,8 @@
 import {CLICK_WINDOW_MS} from './click-observations.js'
 
-export const STORAGE_KEY = 'start:rss:v1'
 export const CORS_PROXY = 'https://cors.kurilov.workers.dev/?url='
 export const FETCH_TIMEOUT = 12000
 export const MAX_ITEMS_PER_FOLDER = 40
-export const MAX_VISITED_ITEMS = 4000
-export const MAX_CLICKED_ITEMS = 4000
 export const MODEL_STATE_SCHEMA_VERSION = 1
 export const MODEL_VERSION = 3
 export const MAX_MODEL_EVENTS = 6000
@@ -32,7 +29,6 @@ export const MODEL_MIN_HOLDOUT_SAMPLES = 10
 export const MODEL_MIN_CALIBRATION_SLOPE = 0.05
 export const MODEL_MAX_ACCEPTABLE_ECE = 0.08
 export const MODEL_MAX_APPROXIMATE_ECE = 0.2
-export const MODEL_SYNC_INTERVAL_MS = 60000
 export const DEFAULT_SETTINGS = {
     semanticEnabled: false,
     autoMarkReadOnScroll: false,

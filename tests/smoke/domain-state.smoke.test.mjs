@@ -1,5 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {IDBFactory, IDBKeyRange} from 'fake-indexeddb'
+import {createLocalDatabase, recordMap} from '../../src/app/local-database.ts'
+import {createRepository} from '../../src/app/repository.ts'
+import {domainState} from '../../src/app/commands.ts'
+import {createAppController} from '../../src/app/controller.ts'
+import {train} from '../../src/learning/train.ts'
 import path from 'node:path'
 import {pathToFileURL} from 'node:url'
 
@@ -9,45 +15,52 @@ import {
     MODEL_IMPRESSION_NEGATIVE_DELAY_MS,
     MODEL_STATE_SCHEMA_VERSION,
     MODEL_VERSION,
-    STORAGE_KEY,
 } from '../../src/scripts/constants.js'
 
 const DOMAIN_MODULE_URL = pathToFileURL(
     path.resolve(process.cwd(), 'src/scripts/domain.js'),
 ).href
 
-function createLocalStorageMock() {
-    const storage = new Map()
-    return {
-        getItem(key) {
-            return storage.has(key) ? storage.get(key) : null
-        },
-        setItem(key, value) {
-            storage.set(String(key), String(value))
-        },
-        removeItem(key) {
-            storage.delete(String(key))
-        },
-        clear() {
-            storage.clear()
-        },
-    }
-}
-
-function getStoredState(storage) {
-    const rawState = storage.getItem(STORAGE_KEY)
-    return rawState ? JSON.parse(rawState) : null
-}
+globalThis.IDBKeyRange = IDBKeyRange
+const cleanup = []
+test.afterEach(() => {
+    for (const close of cleanup.splice(0)) close()
+})
 
 async function loadFreshDomainModule(initialState = null) {
-    const localStorage = createLocalStorageMock()
-    if (initialState) {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(initialState))
+    const database = createLocalDatabase({factory: new IDBFactory()})
+    const repository = await createRepository(database)
+    const domain = await import(
+        `${DOMAIN_MODULE_URL}?smoke=${crypto.randomUUID()}`
+    )
+    if (initialState) await repository.replaceGuest(initialState)
+    const controller = createAppController({
+        api: domain,
+        repository,
+        host: null,
+        isOnline: () => false,
+    })
+    cleanup.push(() => {
+        controller.dispose()
+        repository.close()
+        database.close()
+    })
+    const stored = async () => {
+        const loaded = await database.load('guest')
+        return domainState(recordMap(loaded.records), loaded.profile)
     }
-    globalThis.localStorage = localStorage
-    const cacheKey = `${Date.now()}-${Math.random()}`
-    const domain = await import(`${DOMAIN_MODULE_URL}?smoke=${cacheKey}`)
-    return {domain, localStorage}
+    return {domain, controller, repository, stored, database}
+}
+
+function trainDomain(domain) {
+    const state = domain.getState()
+    const {generation, artifacts} = train({
+        id: 1,
+        generation: state.predictionGeneration,
+        model: state.modelState,
+        now: Date.now(),
+    })
+    domain.applyTraining(generation, artifacts)
 }
 
 function createBaseState(overrides = {}) {
@@ -195,15 +208,15 @@ async function withMockedNow(now, callback) {
 
 test('domain state mutations persist folders and feeds into storage', async (t) => {
     const fetchMock = mockFeedResponse(t)
-    const {domain, localStorage} = await loadFreshDomainModule()
+    const {domain, controller, stored} = await loadFreshDomainModule()
 
-    domain.createFolder('Tech')
+    await controller.createFolder('Tech')
     let state = domain.getState()
     assert.equal(state.folders.length, 1)
     const folderId = state.folders[0].id
     assert.ok(folderId)
 
-    const result = await domain.addFeed({
+    const result = await controller.addFeed({
         folderId,
         name: 'Hacker News',
         url: 'news.ycombinator.com/rss',
@@ -222,12 +235,12 @@ test('domain state mutations persist folders and feeds into storage', async (t) 
     )
     assert.equal(state.folders[0].feeds[0].isFavorite, false)
 
-    const persistedState = getStoredState(localStorage)
+    const persistedState = await stored()
     assert.equal(persistedState.folders.length, 1)
     assert.equal(persistedState.folders[0].feeds.length, 1)
 
     const feedId = state.folders[0].feeds[0].id
-    domain.removeFeed(folderId, feedId)
+    await controller.removeFeed(feedId)
     assert.equal(domain.getState().folders[0].feeds.length, 0)
 })
 
@@ -259,18 +272,18 @@ test('addFeed accepts RSS, Atom and RSS 1.0 documents without entries', async (t
     for (const {name, doc} of documents) {
         await t.test(name, async (t) => {
             mockFeedResponse(t, {doc})
-            const {domain, localStorage} = await loadFreshDomainModule()
-            domain.createFolder('Tech')
+            const {domain, controller, stored} = await loadFreshDomainModule()
+            await controller.createFolder('Tech')
             const folderId = domain.getState().folders[0].id
 
-            const result = await domain.addFeed({
+            const result = await controller.addFeed({
                 folderId,
                 name: '  Example  ',
                 url: 'https://example.com/feed',
             })
 
             assert.equal(result.ok, true)
-            const feeds = getStoredState(localStorage).folders[0].feeds
+            const feeds = (await stored()).folders[0].feeds
             assert.equal(feeds.length, 1)
             assert.equal(feeds[0].name, 'Example')
         })
@@ -305,24 +318,21 @@ test('addFeed leaves state and storage unchanged for non-feed documents', async 
     for (const {name, doc} of documents) {
         await t.test(name, async (t) => {
             mockFeedResponse(t, {doc})
-            const {domain, localStorage} = await loadFreshDomainModule()
-            domain.createFolder('Tech')
+            const {domain, controller, stored} = await loadFreshDomainModule()
+            await controller.createFolder('Tech')
             const folderId = domain.getState().folders[0].id
-            const storedBefore = localStorage.getItem(STORAGE_KEY)
+            const storedBefore = JSON.stringify(await stored())
 
-            const result = await domain.addFeed({
+            const result = await controller.addFeed({
                 folderId,
                 name: 'Example',
                 url: 'https://example.com/feed',
             })
 
             assert.equal(result.ok, false)
-            assert.equal(
-                result.error,
-                'По этой ссылке нет корректной RSS- или Atom-ленты.',
-            )
+            assert.match(result.error, /Не удалось проверить ленту/)
             assert.equal(domain.getState().folders[0].feeds.length, 0)
-            assert.equal(localStorage.getItem(STORAGE_KEY), storedBefore)
+            assert.equal(JSON.stringify(await stored()), storedBefore)
         })
     }
 })
@@ -337,59 +347,59 @@ test('addFeed does not persist a feed while validation is pending', async (t) =>
         ok: true,
         text: () => body,
     }))
-    const {domain, localStorage} = await loadFreshDomainModule()
-    domain.createFolder('Tech')
+    const {domain, controller, stored} = await loadFreshDomainModule()
+    await controller.createFolder('Tech')
     const folderId = domain.getState().folders[0].id
-    const storedBefore = localStorage.getItem(STORAGE_KEY)
+    const storedBefore = JSON.stringify(await stored())
 
-    const request = domain.addFeed({
+    const request = controller.addFeed({
         folderId,
         name: 'Example',
         url: 'https://example.com/feed',
     })
 
     assert.equal(domain.getState().folders[0].feeds.length, 0)
-    assert.equal(localStorage.getItem(STORAGE_KEY), storedBefore)
+    assert.equal(JSON.stringify(await stored()), storedBefore)
     resolveBody('mock feed response')
     assert.equal((await request).ok, true)
-    assert.equal(getStoredState(localStorage).folders[0].feeds.length, 1)
+    assert.equal((await stored()).folders[0].feeds.length, 1)
 })
 
 test('addFeed handles a column removed while validation is pending', async (t) => {
     mockFeedResponse(t)
-    const {domain, localStorage} = await loadFreshDomainModule()
-    domain.createFolder('Tech')
+    const {domain, controller, stored} = await loadFreshDomainModule()
+    await controller.createFolder('Tech')
     const folderId = domain.getState().folders[0].id
 
-    const request = domain.addFeed({
+    const request = controller.addFeed({
         folderId,
         name: 'Example',
         url: 'https://example.com/feed',
     })
-    domain.removeFolder(folderId)
-    const storedAfterRemoval = localStorage.getItem(STORAGE_KEY)
+    await controller.removeFolder(folderId)
+    const storedAfterRemoval = JSON.stringify(await stored())
 
     assert.equal((await request).ok, false)
     assert.equal(domain.getState().folders.length, 0)
-    assert.equal(localStorage.getItem(STORAGE_KEY), storedAfterRemoval)
+    assert.equal(JSON.stringify(await stored()), storedAfterRemoval)
 })
 
 test('addFeed does not fetch invalid URLs or missing columns', async (t) => {
     const fetchMock = mockFeedResponse(t)
-    const {domain, localStorage} = await loadFreshDomainModule()
-    domain.createFolder('Tech')
+    const {domain, controller, stored} = await loadFreshDomainModule()
+    await controller.createFolder('Tech')
     const folderId = domain.getState().folders[0].id
-    const storedBefore = localStorage.getItem(STORAGE_KEY)
+    const storedBefore = JSON.stringify(await stored())
 
     for (const url of ['', 'https://', 'ftp://example.com/feed']) {
         assert.equal(
-            (await domain.addFeed({folderId, name: 'Example', url})).ok,
+            (await controller.addFeed({folderId, name: 'Example', url})).ok,
             false,
         )
     }
     assert.equal(
         (
-            await domain.addFeed({
+            await controller.addFeed({
                 folderId: 'missing',
                 name: 'Example',
                 url: 'https://example.com/feed',
@@ -398,19 +408,19 @@ test('addFeed does not fetch invalid URLs or missing columns', async (t) => {
         false,
     )
     assert.equal(fetchMock.mock.callCount(), 0)
-    assert.equal(localStorage.getItem(STORAGE_KEY), storedBefore)
+    assert.equal(JSON.stringify(await stored()), storedBefore)
 })
 
 test('addFeed does not persist a feed after HTTP or network errors', async (t) => {
     for (const status of [404, 500]) {
         await t.test(`HTTP ${status}`, async (t) => {
             mockFeedResponse(t, {status})
-            const {domain, localStorage} = await loadFreshDomainModule()
-            domain.createFolder('Tech')
+            const {domain, controller, stored} = await loadFreshDomainModule()
+            await controller.createFolder('Tech')
             const folderId = domain.getState().folders[0].id
-            const storedBefore = localStorage.getItem(STORAGE_KEY)
+            const storedBefore = JSON.stringify(await stored())
 
-            const result = await domain.addFeed({
+            const result = await controller.addFeed({
                 folderId,
                 name: 'Example',
                 url: 'https://example.com/feed',
@@ -419,19 +429,19 @@ test('addFeed does not persist a feed after HTTP or network errors', async (t) =
             assert.equal(result.ok, false)
             assert.match(result.error, new RegExp(`HTTP ${status}`))
             assert.equal(domain.getState().folders[0].feeds.length, 0)
-            assert.equal(localStorage.getItem(STORAGE_KEY), storedBefore)
+            assert.equal(JSON.stringify(await stored()), storedBefore)
         })
     }
     await t.test('network error', async (t) => {
         t.mock.method(globalThis, 'fetch', async () => {
             throw new TypeError('Failed to fetch')
         })
-        const {domain, localStorage} = await loadFreshDomainModule()
-        domain.createFolder('Tech')
+        const {domain, controller, stored} = await loadFreshDomainModule()
+        await controller.createFolder('Tech')
         const folderId = domain.getState().folders[0].id
-        const storedBefore = localStorage.getItem(STORAGE_KEY)
+        const storedBefore = JSON.stringify(await stored())
 
-        const result = await domain.addFeed({
+        const result = await controller.addFeed({
             folderId,
             name: 'Example',
             url: 'https://example.com/feed',
@@ -440,7 +450,7 @@ test('addFeed does not persist a feed after HTTP or network errors', async (t) =
         assert.equal(result.ok, false)
         assert.match(result.error, /ошибка сети\/CORS/)
         assert.equal(domain.getState().folders[0].feeds.length, 0)
-        assert.equal(localStorage.getItem(STORAGE_KEY), storedBefore)
+        assert.equal(JSON.stringify(await stored()), storedBefore)
     })
 })
 
@@ -455,11 +465,11 @@ test('addFeed does not persist a feed after a body-read timeout', async (t) => {
                 })
             }),
     }))
-    const {domain, localStorage} = await loadFreshDomainModule()
-    domain.createFolder('Tech')
+    const {domain, controller, stored} = await loadFreshDomainModule()
+    await controller.createFolder('Tech')
     const folderId = domain.getState().folders[0].id
-    const storedBefore = localStorage.getItem(STORAGE_KEY)
-    const request = domain.addFeed({
+    const storedBefore = JSON.stringify(await stored())
+    const request = controller.addFeed({
         folderId,
         name: 'Example',
         url: 'https://example.com/feed',
@@ -472,7 +482,7 @@ test('addFeed does not persist a feed after a body-read timeout', async (t) => {
     assert.equal(result.ok, false)
     assert.match(result.error, /таймаут запроса/)
     assert.equal(domain.getState().folders[0].feeds.length, 0)
-    assert.equal(localStorage.getItem(STORAGE_KEY), storedBefore)
+    assert.equal(JSON.stringify(await stored()), storedBefore)
 })
 
 test('refreshAll keeps the timeout active while reading the feed body', async (t) => {
@@ -524,11 +534,7 @@ test('refreshAll keeps the timeout active while reading the feed body', async (t
         const {domain} = await loadFreshDomainModule(initialState)
         const refreshPromise = domain.refreshAll()
 
-        for (
-            let attempt = 0;
-            attempt < 10 && !bodyReadStarted;
-            attempt += 1
-        ) {
+        for (let attempt = 0; attempt < 10 && !bodyReadStarted; attempt += 1) {
             await Promise.resolve()
         }
         assert.equal(fetchCalls, 1)
@@ -565,9 +571,10 @@ test('updateFeed updates stored feed name and normalizes url', async () => {
             },
         ],
     })
-    const {domain, localStorage} = await loadFreshDomainModule(initialState)
+    const {domain, controller, stored} =
+        await loadFreshDomainModule(initialState)
 
-    const result = domain.updateFeed({
+    const result = await controller.updateFeed({
         folderId: 'folder-1',
         feedId: 'feed-1',
         name: 'HN Frontpage',
@@ -580,7 +587,7 @@ test('updateFeed updates stored feed name and normalizes url', async () => {
     assert.equal(updatedFeed.name, 'HN Frontpage')
     assert.equal(updatedFeed.url, 'https://hnrss.github.io/frontpage')
 
-    const persistedState = getStoredState(localStorage)
+    const persistedState = await stored()
     assert.equal(persistedState.folders[0].feeds[0].name, 'HN Frontpage')
     assert.equal(
         persistedState.folders[0].feeds[0].url,
@@ -604,21 +611,12 @@ test('setFeedFavorite persists the subscription favorite state', async () => {
             },
         ],
     })
-    const {domain, localStorage} = await loadFreshDomainModule(initialState)
+    const {domain, controller, stored} =
+        await loadFreshDomainModule(initialState)
 
-    assert.deepEqual(
-        domain.setFeedFavorite({
-            folderId: 'folder-1',
-            feedId: 'feed-1',
-            isFavorite: true,
-        }),
-        {ok: true},
-    )
+    await controller.favorite('feed-1', true)
     assert.equal(domain.getState().folders[0].feeds[0].isFavorite, true)
-    assert.equal(
-        getStoredState(localStorage).folders[0].feeds[0].isFavorite,
-        true,
-    )
+    assert.equal((await stored()).folders[0].feeds[0].isFavorite, true)
 })
 
 test('updateFolder trims and persists renamed column', async () => {
@@ -631,27 +629,25 @@ test('updateFolder trims and persists renamed column', async () => {
             },
         ],
     })
-    const {domain, localStorage} = await loadFreshDomainModule(initialState)
+    const {domain, controller, stored} =
+        await loadFreshDomainModule(initialState)
 
-    const result = domain.updateFolder({
-        folderId: 'folder-1',
-        name: '  Product  ',
-    })
+    const result = await controller.updateFolder('folder-1', '  Product  ')
 
     assert.deepEqual(result, {ok: true})
     assert.equal(domain.getState().folders[0].name, 'Product')
 
-    const persistedState = getStoredState(localStorage)
+    const persistedState = await stored()
     assert.equal(persistedState.folders[0].name, 'Product')
 })
 
 test('markItemsVisited and unmarkItemsVisited keep unique visited keys', async () => {
-    const {domain} = await loadFreshDomainModule()
+    const {domain, controller} = await loadFreshDomainModule()
 
-    domain.markItemsVisited(['item-a', 'item-a', 'item-b'])
+    await controller.read(['item-a', 'item-a', 'item-b'])
     assert.deepEqual(domain.getState().visitedItemKeys, ['item-a', 'item-b'])
 
-    domain.unmarkItemsVisited('item-a')
+    await controller.read(['item-a'], false)
     assert.deepEqual(domain.getState().visitedItemKeys, ['item-b'])
 })
 
@@ -670,28 +666,32 @@ test('reorderFolders persists order and preserves column data after reload', asy
         ],
         visitedItemKeys: ['read-item'],
     })
-    const {domain, localStorage} = await loadFreshDomainModule(initialState)
+    const {domain, controller, stored} =
+        await loadFreshDomainModule(initialState)
     const folders = [...domain.getState().folders]
     const expectedIds = ['design', 'tech', 'news']
 
-    assert.deepEqual(domain.reorderFolders(expectedIds), {ok: true})
+    assert.deepEqual(await controller.reorder(expectedIds), {ok: true})
     assert.deepEqual(domain.getState().folders, [
         folders[2],
         folders[0],
         folders[1],
     ])
-    assert.equal(domain.getState().folders[1], folders[0])
-    const stored = getStoredState(localStorage)
-    assert.deepEqual(stored.folders.map((folder) => folder.id), expectedIds)
-    assert.deepEqual(stored.visitedItemKeys, ['read-item'])
-    assert.deepEqual(domain.exportState().folders, stored.folders)
+    assert.deepEqual(domain.getState().folders[1], folders[0])
+    const storedState = await stored()
+    assert.deepEqual(
+        storedState.folders.map((folder) => folder.id),
+        expectedIds,
+    )
+    assert.deepEqual(storedState.visitedItemKeys, ['read-item'])
+    assert.deepEqual(domain.exportState().folders, storedState.folders)
 
-    const {domain: reloaded} = await loadFreshDomainModule(stored)
-    assert.deepEqual(reloaded.getState().folders, stored.folders)
+    const {domain: reloaded} = await loadFreshDomainModule(storedState)
+    assert.deepEqual(reloaded.getState().folders, storedState.folders)
 })
 
 test('reorderFolders rejects incomplete, duplicate and unknown columns', async () => {
-    const {domain, localStorage} = await loadFreshDomainModule(
+    const {domain, controller, stored} = await loadFreshDomainModule(
         createBaseState({
             folders: [
                 {id: 'tech', name: 'Tech', feeds: []},
@@ -700,7 +700,7 @@ test('reorderFolders rejects incomplete, duplicate and unknown columns', async (
         }),
     )
     const before = JSON.stringify(domain.getState())
-    const storedBefore = localStorage.getItem(STORAGE_KEY)
+    const storedBefore = JSON.stringify(await stored())
 
     const invalidOrders = [
         null,
@@ -710,14 +710,14 @@ test('reorderFolders rejects incomplete, duplicate and unknown columns', async (
         ['news', 'missing'],
     ]
     for (const order of invalidOrders) {
-        assert.deepEqual(domain.reorderFolders(order), {ok: false})
+        assert.deepEqual(await controller.reorder(order), {ok: false})
     }
     assert.equal(JSON.stringify(domain.getState()), before)
-    assert.equal(localStorage.getItem(STORAGE_KEY), storedBefore)
+    assert.equal(JSON.stringify(await stored()), storedBefore)
 })
 
 test('reorderFolders keeps the previous order when saving fails', async () => {
-    const {domain, localStorage} = await loadFreshDomainModule(
+    const {domain, controller, database} = await loadFreshDomainModule(
         createBaseState({
             folders: [
                 {id: 'tech', name: 'Tech', feeds: []},
@@ -726,114 +726,48 @@ test('reorderFolders keeps the previous order when saving fails', async () => {
         }),
     )
     const folders = domain.getState().folders
-    localStorage.setItem = () => {
+    database.commit = async () => {
         throw new Error('Storage quota exceeded')
     }
 
-    assert.deepEqual(domain.reorderFolders(['news', 'tech']), {ok: false})
+    assert.deepEqual(await controller.reorder(['news', 'tech']), {ok: false})
     assert.equal(domain.getState().folders, folders)
-    assert.deepEqual(domain.reorderFolders(['tech', 'news']), {ok: true})
+    assert.deepEqual(await controller.reorder(['tech', 'news']), {ok: true})
 })
 
-test('registerFeedItemImpressions stores a single impression event per item key', async () => {
-    const {domain} = await loadFreshDomainModule()
-
-    const firstCount = domain.registerFeedItemImpressions({
-        itemKey: 'article-1',
-        feedId: 'feed-1',
-        source: 'Tech Daily',
-        title: 'AI model release',
-        link: 'https://example.com/ai-release',
-    })
-    const secondCount = domain.registerFeedItemImpressions({
-        itemKey: 'article-1',
-        feedId: 'feed-1',
-        source: 'Tech Daily',
-        title: 'AI model release',
-        link: 'https://example.com/ai-release',
-    })
-
-    assert.equal(firstCount, 1)
-    assert.equal(secondCount, 0)
-    assert.equal(domain.getState().modelState.interactionLog.length, 1)
-    assert.equal(domain.getState().modelState.interactionLog[0].type, 'impression')
-})
-
-test('registerFeedItemClick stores a single click per item key and retrains the scorer', async () => {
-    const {domain} = await loadFreshDomainModule()
-
-    const firstResult = domain.registerFeedItemClick({
-        itemKey: 'article-1',
-        feedId: 'feed-1',
-        source: 'Tech Daily',
-        title: 'JavaScript release notes',
-        link: 'https://example.com/release',
-    })
-    const secondResult = domain.registerFeedItemClick({
-        itemKey: 'article-1',
-        feedId: 'feed-1',
-        source: 'Tech Daily',
-        title: 'JavaScript release notes',
-        link: 'https://example.com/release',
-    })
-
-    assert.equal(firstResult, true)
-    assert.equal(secondResult, false)
-    assert.deepEqual(domain.getState().clickedItemKeys, ['article-1'])
-    assert.equal(domain.getState().modelState.modelArtifacts.totalLabeledSamples, 1)
+test('controller stores an impression and a click once, and an explicit dismissal takes priority', async () => {
+    const {domain, controller, repository, stored} =
+        await loadFreshDomainModule()
+    const card = {
+        itemKey: 'article',
+        feedId: 'rss',
+        source: 'News',
+        title: 'Article',
+        link: 'https://example.com/article',
+    }
+    controller.impression(card)
+    controller.impression(card)
+    await repository.flush()
+    await controller.open(card)
+    await controller.open(card)
+    trainDomain(domain)
     assert.equal(domain.getState().modelState.modelArtifacts.positiveSamples, 1)
-    assert.equal(domain.getState().modelState.interactionLog.at(-1).type, 'click')
-})
-
-test('registerFeedItemDismiss stores an explicit negative event', async () => {
-    const {domain} = await loadFreshDomainModule()
-
-    const dismissResult = domain.registerFeedItemDismiss({
-        itemKey: 'article-2',
-        feedId: 'feed-1',
-        source: 'Tech Daily',
-        title: 'Rust release notes',
-        link: 'https://example.com/rust-release',
-    })
-
-    assert.equal(dismissResult, true)
-    assert.equal(domain.getState().modelState.modelArtifacts.totalLabeledSamples, 1)
-    assert.equal(domain.getState().modelState.modelArtifacts.explicitNegativeSamples, 1)
-    assert.equal(domain.getState().modelState.interactionLog.at(-1).type, 'dismiss')
-    assert.equal(domain.isItemDismissed('article-2'), true)
-})
-
-test('registerFeedItemDismiss overrides a prior click for the same item', async () => {
-    const {domain} = await loadFreshDomainModule()
-
-    const clickResult = domain.registerFeedItemClick({
-        itemKey: 'article-3',
-        feedId: 'feed-1',
-        source: 'Tech Daily',
-        title: 'Accidental click example',
-        link: 'https://example.com/article-3',
-    })
-    const dismissResult = domain.registerFeedItemDismiss({
-        itemKey: 'article-3',
-        feedId: 'feed-1',
-        source: 'Tech Daily',
-        title: 'Accidental click example',
-        link: 'https://example.com/article-3',
-    })
-
-    assert.equal(clickResult, true)
-    assert.equal(dismissResult, true)
-    assert.deepEqual(domain.getState().clickedItemKeys, [])
-    assert.equal(domain.isItemDismissed('article-3'), true)
-    assert.equal(domain.getState().modelState.modelArtifacts.positiveSamples, 0)
+    await controller.react(card, 'dismiss')
+    trainDomain(domain)
+    const state = await stored()
+    assert.deepEqual(state.clickedItemKeys, ['article'])
+    assert.deepEqual(
+        state.modelState.interactionLog.map((row) => row.type).sort(),
+        ['click', 'dismiss', 'impression'],
+    )
     assert.equal(
         domain.getState().modelState.modelArtifacts.explicitNegativeSamples,
         1,
     )
-    assert.equal(domain.getState().modelState.interactionLog.at(-1).type, 'dismiss')
+    assert.equal(domain.isItemDismissed('article'), true)
 })
 
-test('module init upgrades stale impressions into weak negatives', async () => {
+test('worker training upgrades stale impressions into weak negatives', async () => {
     const now = Date.parse('2026-03-09T10:00:00.000Z')
     const oldImpressionAt = now - MODEL_IMPRESSION_NEGATIVE_DELAY_MS - 1000
 
@@ -854,11 +788,19 @@ test('module init upgrades stale impressions into weak negatives', async () => {
     })
 
     const {domain} = await withMockedNow(now, async () => {
-        return await loadFreshDomainModule(initialState)
+        const loaded = await loadFreshDomainModule(initialState)
+        trainDomain(loaded.domain)
+        return loaded
     })
 
-    assert.equal(domain.getState().modelState.modelArtifacts.totalLabeledSamples, 1)
-    assert.equal(domain.getState().modelState.modelArtifacts.weakNegativeSamples, 1)
+    assert.equal(
+        domain.getState().modelState.modelArtifacts.totalLabeledSamples,
+        1,
+    )
+    assert.equal(
+        domain.getState().modelState.modelArtifacts.weakNegativeSamples,
+        1,
+    )
 })
 
 test('getFeedItemUsefulness marks previously clicked item as clicked', async () => {
@@ -881,15 +823,15 @@ test('getFeedItemUsefulness marks previously clicked item as clicked', async () 
 })
 
 test('recommendation scoring does not promote opened posts while learning', async () => {
-    const {domain} = await loadFreshDomainModule()
+    const {domain, controller} = await loadFreshDomainModule()
     const item = {
         source: 'Any source',
         title: 'Any headline',
         link: 'https://example.com/opened',
     }
 
-    domain.markItemsVisited([item.link])
-    domain.registerFeedItemClick({...item, itemKey: item.link})
+    await controller.read([item.link])
+    await controller.open({...item, itemKey: item.link})
 
     assert.equal(domain.getFeedItemUsefulness(item).label, 'посетил')
     assert.equal(
@@ -899,8 +841,11 @@ test('recommendation scoring does not promote opened posts while learning', asyn
 })
 
 test('recommendation scoring keeps the model prediction after opening a post', async () => {
-    for (const [probability, expectedTone] of [[0.04, 'low'], [0.4, 'high']]) {
-        const {domain} = await loadFreshDomainModule(
+    for (const [probability, expectedTone] of [
+        [0.04, 'low'],
+        [0.4, 'high'],
+    ]) {
+        const {domain, controller} = await loadFreshDomainModule(
             createPublishedScorerState({probability}),
         )
         const item = {
@@ -913,8 +858,8 @@ test('recommendation scoring keeps the model prediction after opening a post', a
         })
         assert.equal(before.tone, expectedTone)
 
-        domain.markItemsVisited([item.link])
-        domain.registerFeedItemClick({...item, itemKey: item.link})
+        await controller.read([item.link])
+        await controller.open({...item, itemKey: item.link})
 
         assert.equal(domain.getFeedItemUsefulness(item).label, 'посетил')
         assert.deepEqual(
@@ -925,22 +870,25 @@ test('recommendation scoring keeps the model prediction after opening a post', a
 })
 
 test('getFeedItemUsefulness prioritizes dismiss over a prior click', async () => {
-    const {domain} = await loadFreshDomainModule()
+    const {domain, controller} = await loadFreshDomainModule()
 
-    domain.registerFeedItemClick({
+    await controller.open({
         itemKey: 'https://example.com/conflict',
         feedId: 'feed-1',
         source: 'Any source',
         title: 'Any headline',
         link: 'https://example.com/conflict',
     })
-    domain.registerFeedItemDismiss({
-        itemKey: 'https://example.com/conflict',
-        feedId: 'feed-1',
-        source: 'Any source',
-        title: 'Any headline',
-        link: 'https://example.com/conflict',
-    })
+    await controller.react(
+        {
+            itemKey: 'https://example.com/conflict',
+            feedId: 'feed-1',
+            source: 'Any source',
+            title: 'Any headline',
+            link: 'https://example.com/conflict',
+        },
+        'dismiss',
+    )
 
     const usefulness = domain.getFeedItemUsefulness({
         id: 'id-2',
@@ -1071,7 +1019,10 @@ test('getFeedItemUsefulness falls back to approximate percentages for large data
     assert.equal(usefulness.tone, 'high')
     assert.equal(usefulness.label, '~59%')
     assert.equal(usefulness.percentage, 59)
-    assert.match(usefulness.title, /Предварительная оценка интереса — около 59%/)
+    assert.match(
+        usefulness.title,
+        /Предварительная оценка интереса — около 59%/,
+    )
 })
 
 test('getFeedItemUsefulness keeps learning mode for collapsed calibration', async () => {
@@ -1352,10 +1303,12 @@ test('retraining is deterministic for the same interaction log', async () => {
 
     const first = await withMockedNow(now, async () => {
         const {domain} = await loadFreshDomainModule(initialState)
+        trainDomain(domain)
         return domain.getState().modelState
     })
     const second = await withMockedNow(now, async () => {
         const {domain} = await loadFreshDomainModule(initialState)
+        trainDomain(domain)
         return domain.getState().modelState
     })
 
@@ -1382,7 +1335,9 @@ test('exportState includes model data and synchronizes artifacts before export',
     })
 
     const {domain} = await withMockedNow(now, async () => {
-        return await loadFreshDomainModule(initialState)
+        const loaded = await loadFreshDomainModule(initialState)
+        trainDomain(loaded.domain)
+        return loaded
     })
 
     const exported = domain.exportState()
@@ -1390,36 +1345,38 @@ test('exportState includes model data and synchronizes artifacts before export',
     assert.equal(Array.isArray(exported.modelState.interactionLog), true)
     assert.equal(exported.modelState.interactionLog.length, 1)
     assert.equal(exported.modelState.modelArtifacts.totalLabeledSamples, 1)
-    assert.deepEqual(exported.clickedItemKeys, [])
+    assert.deepEqual(exported.clickedItemKeys, ['item-1'])
     assert.deepEqual(exported.dismissedItemKeys, [])
 })
 
 test('importState and exportState preserve folder and settings contract', async () => {
-    const {domain, localStorage} = await loadFreshDomainModule()
+    const {domain, controller, stored} = await loadFreshDomainModule()
 
-    const importResult = domain.importState({
-        version: 1,
-        folders: [
-            {
-                id: 'folder-1',
-                name: 'News',
-                feeds: [
-                    {
-                        id: 'feed-1',
-                        name: 'Example',
-                        url: 'example.com/rss',
-                        isFavorite: true,
-                    },
-                ],
+    const importResult = await controller.importBackup(
+        JSON.stringify({
+            version: 1,
+            folders: [
+                {
+                    id: 'folder-1',
+                    name: 'News',
+                    feeds: [
+                        {
+                            id: 'feed-1',
+                            name: 'Example',
+                            url: 'example.com/rss',
+                            isFavorite: true,
+                        },
+                    ],
+                },
+            ],
+            settings: {
+                autoMarkReadOnScroll: true,
+                autoRefreshFeeds: true,
+                showRecommendedColumn: true,
+                blockedTitlePhrases: [' Реклама ', 'C++'],
             },
-        ],
-        settings: {
-            autoMarkReadOnScroll: true,
-            autoRefreshFeeds: true,
-            showRecommendedColumn: true,
-            blockedTitlePhrases: [' Реклама ', 'C++'],
-        },
-    })
+        }),
+    )
 
     assert.equal(importResult.ok, true)
 
@@ -1433,46 +1390,52 @@ test('importState and exportState preserve folder and settings contract', async 
     assert.equal(exported.settings.showRecommendedColumn, true)
     assert.deepEqual(exported.settings.blockedTitlePhrases, ['Реклама', 'C++'])
 
-    const {domain: reloaded} = await loadFreshDomainModule(
-        getStoredState(localStorage),
-    )
+    const {domain: reloaded} = await loadFreshDomainModule(await stored())
     assert.deepEqual(reloaded.getState().folders, exported.folders)
-    assert.deepEqual(reloaded.getState().settings, exported.settings)
+    const settings = reloaded.getState().settings
+    // Phrases are keyed by digest in IndexedDB. Unlike columns, they have no position.
+    assert.deepEqual(
+        {
+            ...settings,
+            blockedTitlePhrases: new Set(settings.blockedTitlePhrases),
+        },
+        {
+            ...exported.settings,
+            blockedTitlePhrases: new Set(exported.settings.blockedTitlePhrases),
+        },
+    )
 })
 
 test('failed import keeps live state, history and saved data', async (t) => {
     mockFeedResponse(t)
-    const {domain, localStorage} = await loadFreshDomainModule()
-    domain.createFolder('Existing')
+    const {domain, controller, stored, database} = await loadFreshDomainModule()
+    await controller.createFolder('Existing')
     const folderId = domain.getState().folders[0].id
-    await domain.addFeed({
+    await controller.addFeed({
         folderId,
         name: 'RSS',
         url: 'https://example.com/rss',
     })
-    domain.markItemsVisited(['https://example.com/read'])
+    await controller.read(['https://example.com/read'])
     const state = domain.getState()
     const before = structuredClone(state)
-    const stored = localStorage.getItem(STORAGE_KEY)
-    const originalSetItem = localStorage.setItem
-    localStorage.setItem = () => {
-        throw new DOMException('Storage full', 'QuotaExceededError')
+    const beforeImport = await stored()
+    const reconcile = database.reconcile
+    database.reconcile = async () => {
+        throw new DOMException('Full', 'QuotaExceededError')
     }
-
-    assert.deepEqual(
-        domain.importState({
-            folders: [{id: 'new', name: 'Imported', feeds: []}],
-        }),
-        {ok: false, error: 'storage'},
+    const result = await controller.importBackup(
+        JSON.stringify({folders: [{id: 'new', name: 'Imported', feeds: []}]}),
     )
+    assert.equal(result.ok, false)
     assert.equal(domain.getState(), state)
     assert.deepEqual(state, before)
     assert.equal(domain.isItemVisited('https://example.com/read'), true)
-    assert.equal(localStorage.getItem(STORAGE_KEY), stored)
+    assert.deepEqual(await stored(), beforeImport)
 
     // The same file can be retried once storage becomes writable.
-    localStorage.setItem = originalSetItem
-    assert.equal(domain.importState({folders: []}).ok, true)
+    database.reconcile = reconcile
+    assert.equal((await controller.importBackup('{"folders":[]}')).ok, true)
     assert.deepEqual(domain.getState().folders, [])
 })
 
@@ -1491,20 +1454,22 @@ test('publication filter matches literal title substrings without case and resto
     const fetchMock = mockFeedResponse(t, {
         doc: createFeedDocument({titles}),
     })
-    const {domain, localStorage} = await loadFreshDomainModule()
-    domain.createFolder('News')
+    const {domain, controller, stored} = await loadFreshDomainModule()
+    await controller.createFolder('News')
     const folder = domain.getState().folders[0]
-    await domain.addFeed({
+    await controller.addFeed({
         folderId: folder.id,
         name: 'Рекламная лента',
         url: 'https://example.com/rss',
     })
     await domain.refreshAll()
     const getTitles = () =>
-        domain.getFolderItems(folder).map((item) => item.title)
+        domain
+            .getFolderItems(domain.getState().folders[0])
+            .map((item) => item.title)
     assert.deepEqual(getTitles(), titles)
 
-    domain.setBlockedTitlePhrases([
+    await controller.filter([
         ' реклам ',
         'РЕКЛАМ',
         '',
@@ -1518,28 +1483,22 @@ test('publication filter matches literal title substrings without case and resto
         'Обновление beta API',
         'Обычная публикация',
     ])
-    const savedState = getStoredState(localStorage)
-    assert.deepEqual(savedState.settings.blockedTitlePhrases, [
-        'реклам',
-        'специальное предложение',
-        'c++',
-        '[beta]',
-        '.*',
-    ])
+    const savedState = await stored()
     assert.deepEqual(
-        domain.exportState().settings.blockedTitlePhrases,
-        savedState.settings.blockedTitlePhrases,
+        new Set(savedState.settings.blockedTitlePhrases),
+        new Set(['реклам', 'специальное предложение', 'c++', '[beta]', '.*']),
+    )
+    assert.deepEqual(
+        new Set(domain.exportState().settings.blockedTitlePhrases),
+        new Set(savedState.settings.blockedTitlePhrases),
     )
     assert.deepEqual(domain.getState().visitedItemKeys, [])
     assert.deepEqual(domain.getState().modelState.interactionLog, [])
 
-    domain.setBlockedTitlePhrases([])
+    await controller.filter([])
     assert.deepEqual(getTitles(), titles)
     assert.equal(fetchMock.mock.callCount(), 2)
-    assert.deepEqual(
-        getStoredState(localStorage).settings.blockedTitlePhrases,
-        [],
-    )
+    assert.deepEqual((await stored()).settings.blockedTitlePhrases, [])
 
     const {domain: reloadedDomain} = await loadFreshDomainModule(savedState)
     assert.deepEqual(
@@ -1549,32 +1508,29 @@ test('publication filter matches literal title substrings without case and resto
 })
 
 test('setAutoRefreshFeeds persists auto refresh preference', async () => {
-    const {domain, localStorage} = await loadFreshDomainModule()
+    const {domain, controller, stored} = await loadFreshDomainModule()
 
-    domain.setAutoRefreshFeeds(true)
+    await controller.setting('autoRefreshFeeds', true)
 
-    assert.equal(domain.shouldAutoRefreshFeeds(), true)
-    assert.equal(getStoredState(localStorage).settings.autoRefreshFeeds, true)
+    assert.equal(domain.getState().settings.autoRefreshFeeds, true)
+    assert.equal((await stored()).settings.autoRefreshFeeds, true)
 })
 
 test('setShowRecommendedColumn persists recommended column preference', async () => {
-    const {domain, localStorage} = await loadFreshDomainModule()
+    const {domain, controller, stored} = await loadFreshDomainModule()
 
-    domain.setShowRecommendedColumn(true)
+    await controller.setting('showRecommendedColumn', true)
 
-    assert.equal(domain.shouldShowRecommendedColumn(), true)
-    assert.equal(
-        getStoredState(localStorage).settings.showRecommendedColumn,
-        true,
-    )
+    assert.equal(domain.getState().settings.showRecommendedColumn, true)
+    assert.equal((await stored()).settings.showRecommendedColumn, true)
 })
 
 test('resetState restores defaults from storage', async () => {
-    const {domain} = await loadFreshDomainModule()
+    const {domain, controller} = await loadFreshDomainModule()
 
-    domain.createFolder('Temporary')
-    domain.setBlockedTitlePhrases(['temporary'])
-    domain.registerFeedItemClick({
+    await controller.createFolder('Temporary')
+    await controller.filter(['temporary'])
+    await controller.open({
         itemKey: 'temporary-item',
         feedId: 'feed-1',
         source: 'Temporary',
@@ -1584,7 +1540,7 @@ test('resetState restores defaults from storage', async () => {
     assert.equal(domain.getState().folders.length, 1)
     assert.equal(domain.getState().clickedItemKeys.length, 1)
 
-    domain.resetState()
+    await controller.reset()
     assert.deepEqual(domain.getState().folders, [])
     assert.deepEqual(domain.getState().visitedItemKeys, [])
     assert.deepEqual(domain.getState().clickedItemKeys, [])
@@ -1625,7 +1581,7 @@ test('unchanged long feeds and failures preserve the last discovery across cache
     try {
         globalThis.fetch = async () => new Response('', {status: 503})
         await domain.refreshAll({url, now: () => 30000})
-        assert.match(domain.getFeedError('rss'), /503/)
+        assert.match(domain.getFeedSnapshot(url).error, /503/)
         assert.equal(domain.getFeedSnapshot(url).attemptedAt, 30000)
         assert.equal(domain.getFeedSnapshot(url).checkedAt, 20000)
         assert.equal(

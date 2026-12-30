@@ -2,7 +2,14 @@ import {readFileSync} from 'node:fs'
 import {createHash} from 'node:crypto'
 import {defineConfig} from 'vite'
 import {svelte} from '@sveltejs/vite-plugin-svelte'
+// Supabase Auth probes Web Storage for lock debugging even with custom
+// session storage. Disable its fallback at compile time in dev and production.
+// No browser globals are changed. Sessions use the IndexedDB adapter.
+const rolldownOptions = {
+    transform: {define: {'globalThis.localStorage': 'undefined'}},
+}
 export default defineConfig({
+    optimizeDeps: {rolldownOptions},
     plugins: [
         svelte(),
         {
@@ -40,5 +47,5 @@ ${worker}`,
     ],
     server: {host: 'localhost', port: 1234},
     preview: {host: 'localhost', port: 4173},
-    build: {outDir: 'dist', target: 'es2020'},
+    build: {outDir: 'dist', target: 'es2020', rolldownOptions},
 })

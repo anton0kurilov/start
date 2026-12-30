@@ -17,9 +17,9 @@ import type {DomainState} from './sync-types'
 import {command} from './commands.ts'
 import type {Repository} from './repository.ts'
 import type {CloudService} from './cloud.ts'
-import {repositoryPredictionStorage} from './repository-predictions.ts'
 import {itemKey} from './item-identity.ts'
 export {itemKey} from './item-identity.ts'
+import {normalizeBlockedTitlePhrases} from '../scripts/state-normalizers.js'
 import * as domain from '../scripts/domain.js'
 import {
     MAX_ITEMS_PER_FOLDER,
@@ -58,12 +58,13 @@ export function createAppController({
     host = typeof window === 'undefined' ? null : window,
 }: {
     api?: typeof domain
-    repository?: Repository
+    repository: Repository
     cloud?: CloudService
     now?: () => number
     isOnline?: () => boolean
     host?: Window | null
-} = {}) {
+}) {
+    api.hydrateState(repository.state)
     let disposed = false
     let generation = 0
     let requests = new AbortController()
@@ -89,28 +90,25 @@ export function createAppController({
     let signals: Selection['signals']
     let lastSemanticProgress = 0
     let trainingFailed = false
-    const learning =
-        repository &&
-        createLearning({
-            now,
-            state: () => api.getState() as unknown as DomainState,
-            publish({generation, artifacts}) {
-                if (disposed || !api.applyTraining(generation, artifacts))
-                    return
-                trainingFailed = false
-                publish()
-                // The cache is disposable. The repository already owns the source events.
-                void saveModel(
-                    repository.database,
-                    repository.profile,
-                    artifacts,
-                ).catch(() => {})
-            },
-            failed() {
-                trainingFailed = true
-                publish()
-            },
-        })
+    const learning = createLearning({
+        now,
+        state: () => api.getState() as unknown as DomainState,
+        publish({generation, artifacts}) {
+            if (disposed || !api.applyTraining(generation, artifacts)) return
+            trainingFailed = false
+            publish()
+            // The cache is disposable. The repository already owns the source events.
+            void saveModel(
+                repository.database,
+                repository.profile,
+                artifacts,
+            ).catch(() => {})
+        },
+        failed() {
+            trainingFailed = true
+            publish()
+        },
+    })
     const shown = new Set<string>()
     const visibleFolders = new Set<string>()
     let selection: Selection | undefined
@@ -197,7 +195,6 @@ export function createAppController({
             // Don't pin an untrained order while a mature profile is being
             // restored for the first time. Cached models are usable immediately.
             const warmingUp =
-                !!repository &&
                 !trainingFailed &&
                 !state.modelState.modelArtifacts?.trainedAt &&
                 !state.modelState.publishedModelArtifacts
@@ -309,13 +306,6 @@ export function createAppController({
             }
         })()
     }
-    async function persist(
-        commands: ReturnType<typeof command> | ReturnType<typeof command>[],
-        legacy: () => unknown,
-    ) {
-        if (repository) await repository.dispatch(commands)
-        else legacy()
-    }
     function forecast(
         snapshot: PredictionSnapshot,
         context: PredictionContext,
@@ -358,17 +348,17 @@ export function createAppController({
             context: {...frozen, ...(bMissingReason ? {bMissingReason} : {})},
             predictions: {legacy: null, ...predictions},
             versions: {legacy: 2, interest: MODEL_VERSION, ...versions},
-            profileId: repository?.profile.learnerId,
-            deviceId: repository?.profile.deviceId,
-            generation: repository?.profile.generation,
-            expected: repository?.readVersion(card.itemKey),
+            profileId: repository.profile.learnerId,
+            deviceId: repository.profile.deviceId,
+            generation: repository.profile.generation,
+            expected: repository.readVersion(card.itemKey),
         })
     }
     const unsubscribeCloud = cloud?.state.subscribe((next) => {
         syncState = next
         publish()
     })
-    const unsubscribeRepository = repository?.subscribe(() => {
+    const unsubscribeRepository = repository.subscribe(() => {
         const next = repository.state
         const replaced = view.feedbackGeneration !== next.predictionGeneration
         if (replaced) {
@@ -387,7 +377,8 @@ export function createAppController({
             semantics?.stop()
         }
         api.hydrateState(next)
-        learning?.prepare()
+        if (replaced) restartPredictions()
+        learning.prepare()
         feeds.reconcile(view.folders, replaced)
         publish()
         schedule()
@@ -526,11 +517,11 @@ export function createAppController({
         const current = generation
         shadowPreparing = target
         try {
-            const data = await predictions.exportData()
+            const observations = await predictions.observations()
             if (target !== shadow || disposed || current !== generation) return
             const before = target.check
             const recovering = semanticState.trialError
-            await target.prepare(data.observations, now())
+            await target.prepare(observations, now())
             if (target !== shadow || disposed || current !== generation) return
             activeTrial = target.trial
             semanticState.trialError = false
@@ -559,17 +550,15 @@ export function createAppController({
         const current = generation
         const run = ++semanticRun
         try {
-            if (repository) {
-                // Account for qualified views while the encoder loads or fails.
-                const stored = await loadTrial(
-                    repository.database,
-                    repository.profile,
-                    now(),
-                ).catch(() => undefined)
-                if (disposed || current !== generation || run !== semanticRun)
-                    return
-                activeTrial = stored
-            }
+            // Account for qualified views while the encoder loads or fails.
+            const stored = await loadTrial(
+                repository.database,
+                repository.profile,
+                now(),
+            ).catch(() => undefined)
+            if (disposed || current !== generation || run !== semanticRun)
+                return
+            activeTrial = stored
             await semantics.start()
             if (
                 disposed ||
@@ -578,9 +567,7 @@ export function createAppController({
                 semantics.status !== 'ready'
             )
                 return
-            if (repository)
-                await repository.updateLocal({semanticEnabled: true})
-            else api.setSemanticEnabled(true)
+            await repository.updateLocal({semanticEnabled: true})
             const {createShadowPredictions} =
                 await import('./shadow-predictions.ts')
             if (
@@ -594,14 +581,13 @@ export function createAppController({
             shadow = createShadowPredictions({
                 initialTrial: activeTrial,
                 saveTrial(trial, previousId) {
-                    if (repository)
-                        return claimTrial(
-                            repository.database,
-                            repository.profile,
-                            trial,
-                            previousId,
-                            now(),
-                        )
+                    return claimTrial(
+                        repository.database,
+                        repository.profile,
+                        trial,
+                        previousId,
+                        now(),
+                    )
                 },
                 embed: (text) => semantics!.embed(text),
             })
@@ -622,12 +608,7 @@ export function createAppController({
     function restartPredictions() {
         stopShadow()
         semantics?.stop()
-        try {
-            if (predictions) predictions.start(api.ensurePredictionGeneration())
-        } catch {
-            predictionHistory = 'error'
-            publish()
-        }
+        predictions?.start()
     }
     function start() {
         if (!host || disposed || clock) return
@@ -650,17 +631,14 @@ export function createAppController({
         })
         predictions = createPredictions({
             now,
-            ...(repository
-                ? {storageFactory: repositoryPredictionStorage(repository, now)}
-                : {}),
-            forecast,
+            repository,
             onStatus(status) {
                 predictionHistory = status
                 publish()
             },
         })
         restartPredictions()
-        learning?.prepare()
+        learning.prepare()
         if (api.getState().settings.semanticEnabled)
             void semantics
                 .isCached()
@@ -674,11 +652,10 @@ export function createAppController({
         host.addEventListener('offline', offline)
         host.document.addEventListener('visibilitychange', wakeup)
         clock = setInterval(() => {
-            learning?.prepare()
+            learning.prepare()
             predictions?.tick()
             void refreshShadow()
-            if (api.prepareView()) publish()
-            else if (!disposed) {
+            if (!disposed) {
                 view = {...view, now: now()}
                 store.set(view)
             }
@@ -692,7 +669,7 @@ export function createAppController({
         retryFeeds: feeds.retry,
         retryLearning() {
             trainingFailed = false
-            learning?.retry()
+            learning.retry()
             publish()
         },
         columnVisibility(key: string, visible: boolean) {
@@ -713,22 +690,15 @@ export function createAppController({
         createFolder(name: string) {
             return change(async () => {
                 const id = crypto.randomUUID()
-                if (repository)
-                    await repository.dispatch(
-                        command('folder.create', {id, name: name.trim()}),
-                    )
-                else {
-                    api.createFolder(name.trim())
-                    return api.getState().folders.at(-1)?.id as string
-                }
+                await repository.dispatch(
+                    command('folder.create', {id, name: name.trim()}),
+                )
                 return id
             })
         },
         updateFolder(id: string, name: string) {
             return change(
                 async () => {
-                    if (!repository)
-                        return api.updateFolder({folderId: id, name})
                     await repository.dispatch(
                         command('folder.patch', {id, name}),
                     )
@@ -739,15 +709,12 @@ export function createAppController({
         },
         removeFolder(id: string) {
             return change(async () => {
-                await persist(command('folder.delete', {id}), () =>
-                    api.removeFolder(id),
-                )
+                await repository.dispatch(command('folder.delete', {id}))
             })
         },
         reorder(ids: string[]) {
             return change(
                 async () => {
-                    if (!repository) return api.reorderFolders(ids)
                     const current = view.folders.map((f) => f.id)
                     if (
                         ids.length !== current.length ||
@@ -783,27 +750,12 @@ export function createAppController({
             )
         },
         async addFeed(input: FeedInput): Promise<Result> {
-            if (!repository) {
-                try {
-                    return await change(
-                        async () => {
-                            const result = await api.addFeed({
-                                ...input,
-                                signal: requests.signal,
-                            })
-                            if (result.ok) void refresh()
-                            return result
-                        },
-                        {ok: false},
-                    )
-                } catch {
-                    return {ok: false, error: 'Не удалось добавить подписку.'}
-                }
-            }
             const current = generation
             const url = normalizeHttpUrl(
                 input.url.includes('://') ? input.url : normalizeUrl(input.url),
             )
+            if (!view.folders.some((f) => f.id === input.folderId))
+                return {ok: false, error: 'Колонка не найдена.'}
             if (!url || !input.name.trim())
                 return {
                     ok: false,
@@ -848,7 +800,6 @@ export function createAppController({
                 }
             return change<Result>(
                 async () => {
-                    if (!repository) return api.updateFeed({...input, url})
                     const previous = view.folders
                         .flatMap((f) => f.feeds)
                         .find((f) => f.id === input.feedId)
@@ -869,22 +820,20 @@ export function createAppController({
                 {ok: false, error: 'Не удалось сохранить подписку.'},
             )
         },
-        removeFeed(folderId: string, feedId: string) {
-            return change(async () => {
-                await persist(
-                    command('subscription.delete', {id: feedId}),
-                    () => api.removeFeed(folderId, feedId),
-                )
-            })
-        },
-        favorite(folderId: string, feedId: string, isFavorite: boolean) {
+        removeFeed(feedId: string) {
             return change(() =>
-                persist(
+                repository.dispatch(
+                    command('subscription.delete', {id: feedId}),
+                ),
+            )
+        },
+        favorite(feedId: string, isFavorite: boolean) {
+            return change(() =>
+                repository.dispatch(
                     command('subscription.patch', {
                         id: feedId,
                         changes: {isFavorite},
                     }),
-                    () => api.setFeedFavorite({folderId, feedId, isFavorite}),
                 ),
             )
         },
@@ -904,12 +853,7 @@ export function createAppController({
                             value: mode,
                         }),
                     )
-                await persist(commands, () =>
-                    api.setAutoRefreshFeeds(
-                        enabled,
-                        enabled ? mode : undefined,
-                    ),
-                )
+                await repository.dispatch(commands)
             })
         },
         setting(
@@ -920,31 +864,15 @@ export function createAppController({
             enabled: boolean,
         ) {
             return change(async () => {
-                await persist(
+                await repository.dispatch(
                     command('preference.set', {key, value: enabled}),
-                    () => {
-                        if (key === 'autoMarkReadOnScroll')
-                            api.setAutoMarkReadOnScroll(enabled)
-                        else if (key === 'autoRefreshFeeds')
-                            api.setAutoRefreshFeeds(enabled)
-                        else api.setShowRecommendedColumn(enabled)
-                    },
                 )
                 wakeup()
             })
         },
         filter(phrases: string[]) {
             return change(async () => {
-                const values = [
-                    ...new Map(
-                        phrases
-                            .map(
-                                (p) =>
-                                    [p.trim().toLowerCase(), p.trim()] as const,
-                            )
-                            .filter(([key]) => key),
-                    ).values(),
-                ]
+                const values: string[] = normalizeBlockedTitlePhrases(phrases)
                 const commands = values.map((phrase) =>
                     command('phrase.set', {phrase, enabled: true}),
                 )
@@ -957,9 +885,7 @@ export function createAppController({
                         commands.push(
                             command('phrase.set', {phrase, enabled: false}),
                         )
-                await persist(commands, () =>
-                    api.setBlockedTitlePhrases(values),
-                )
+                await repository.dispatch(commands)
                 return [...api.getState().settings.blockedTitlePhrases]
             }, [...view.settings.blockedTitlePhrases])
         },
@@ -974,30 +900,20 @@ export function createAppController({
                         command('read.set', {
                             items: unique.slice(i, i + 200).map((key) => ({
                                 key,
-                                expected: repository?.readVersion(key),
+                                expected: repository.readVersion(key),
                             })),
                             value: visited,
                             origin,
                         }),
                     )
                 }
-                return persist(commands, () =>
-                    visited
-                        ? api.markItemsVisited(unique)
-                        : api.unmarkItemsVisited(unique),
-                )
+                return repository.dispatch(commands)
             })
         },
         open(card: Card, context: Record<string, unknown> = {}) {
             if (!normalizeHttpUrl(card.link)) return Promise.resolve()
             const cmd = signal('click', card, context)
-            if (!repository) predictions?.record('click', card, context)
-            return change(() =>
-                persist(cmd, () => {
-                    api.markItemsVisited([card.itemKey])
-                    api.registerFeedItemClick(card)
-                }),
-            )
+            return change(() => repository.dispatch(cmd))
         },
         react(card: Card, reaction: Reaction | 'clear', expected?: Reaction) {
             const cmd = signal(reaction, card)
@@ -1017,13 +933,7 @@ export function createAppController({
             }
             if (expected) cmd.payload.expectedReaction = expected
             return change(async () => {
-                if (repository) await repository.dispatch(cmd)
-                else {
-                    if (!api.setFeedItemReaction(card, reaction))
-                        throw new Error('Cannot save feedback')
-                    if (reaction === 'dismiss')
-                        predictions?.record('dismiss', card)
-                }
+                await repository.dispatch(cmd)
                 return true
             }, false)
         },
@@ -1039,11 +949,6 @@ export function createAppController({
             shown.add(key)
             if (shown.size > MAX_MODEL_EVENTS)
                 shown.delete(shown.values().next().value!)
-            if (!repository) {
-                api.registerFeedItemImpressions(card)
-                predictions?.record('exposure', card, context)
-                return
-            }
             // Two projections of a single qualified view, committed atomically
             // using the existing sync protocol, including for older profiles.
             const exposure = signal('exposure', card, context)
@@ -1071,18 +976,13 @@ export function createAppController({
         async disableSemantics() {
             stopShadow()
             semantics?.stop()
-            if (repository)
-                await repository.updateLocal({semanticEnabled: false})
-            else api.setSemanticEnabled(false)
+            await repository.updateLocal({semanticEnabled: false})
             publish()
         },
         async clearSemanticFiles() {
             stopShadow()
-            if (repository)
-                await repository.updateLocal({semanticEnabled: false})
-            else api.setSemanticEnabled(false)
-            if (repository)
-                await clearTrial(repository.database, repository.profile)
+            await repository.updateLocal({semanticEnabled: false})
+            await clearTrial(repository.database, repository.profile)
             await semantics?.clearCache()
             semanticState = {
                 ...semanticState,
@@ -1093,33 +993,30 @@ export function createAppController({
             publish()
         },
         async prepareTransfer() {
-            if (!repository || disposed) throw new Error('Профиль недоступен')
+            if (disposed) throw new Error('Профиль недоступен')
             const file = await repository.prepareTransfer(now())
             if (disposed) throw new Error('Профиль изменился')
             return file
         },
         async checkTransfer(text: string) {
-            if (!repository || disposed) throw new Error('Профиль недоступен')
+            if (disposed) throw new Error('Профиль недоступен')
             return repository.checkTransfer(JSON.parse(text))
         },
         async exportBackup() {
-            await repository?.flush()
-            await learning?.flush()
+            await repository.flush()
+            await learning.flush()
             const data = api.exportState()
             // The durable repository is authoritative, even when background
             // prediction maintenance failed or has not started yet.
-            const archive = repository?.observations()
-            const profileId = repository?.profile.learnerId
-            const predictionData = repository
-                ? {
-                      schemaVersion: 1,
-                      profileId: profileId!,
-                      observations: archive!.filter(
-                          (row) => row.profileId === profileId,
-                      ),
-                  }
-                : await predictions?.exportData()
-            if (!predictionData) return data
+            const archive = repository.observations()
+            const profileId = repository.profile.learnerId
+            const predictionData = {
+                schemaVersion: 1,
+                profileId,
+                observations: archive.filter(
+                    (row) => row.profileId === profileId,
+                ),
+            }
             let evaluation = null
             let evaluationError: string | undefined
             try {
@@ -1137,7 +1034,8 @@ export function createAppController({
             }
             return {
                 ...data,
-                ...(repository ? {version: 2, predictionArchive: archive} : {}),
+                version: 2,
+                predictionArchive: archive,
                 predictionData: {
                     ...predictionData,
                     evaluation,
@@ -1150,134 +1048,53 @@ export function createAppController({
             input: string | Pick<File, 'text'>,
         ): Promise<Result> {
             const requestGeneration = generation
-            const expectedVersion = repository?.profile.version
+            const expectedVersion = repository.profile.version
             const text = typeof input === 'string' ? input : await input.text()
             if (disposed) return {ok: false, error: 'Приложение закрыто.'}
             if (
                 generation !== requestGeneration ||
-                repository?.profile.version !== expectedVersion
+                repository.profile.version !== expectedVersion
             )
                 return {
                     ok: false,
                     error: 'Профиль изменился за время чтения файла. Проверьте данные и повторите импорт.',
                 }
-            if (repository) {
-                let parsed: unknown
-                try {
-                    parsed = JSON.parse(text)
-                } catch {
-                    return {
-                        ok: false,
-                        error: 'Файл не содержит корректный JSON.',
-                    }
-                }
-                if (repository.profile.userId)
-                    return {
-                        ok: false,
-                        error: 'Для замены импортом сначала отключите синхронизацию на этом устройстве.',
-                    }
-                return change<Result>(
-                    async () => {
-                        await repository.replaceGuest(parsed, expectedVersion)
-                        restartPredictions()
-                        return {ok: true}
-                    },
-                    {
-                        ok: false,
-                        error: 'Не удалось проверить или сохранить импортируемые данные. Текущие данные сохранены.',
-                    },
-                )
-            }
-            let parsed
+            let parsed: unknown
             try {
                 parsed = JSON.parse(text)
             } catch {
-                return {ok: false, error: 'Файл не содержит корректный JSON.'}
-            }
-            try {
-                if (parsed?.predictionData) {
-                    if (!predictions) throw new Error('Storage unavailable')
-                    parsed.predictionGeneration = await predictions.stageImport(
-                        parsed.predictionData,
-                    )
-                } else if (parsed && typeof parsed === 'object') {
-                    delete parsed.predictionGeneration
-                }
-            } catch {
                 return {
                     ok: false,
-                    error: 'Не удалось проверить или сохранить историю прогнозов. Текущие данные сохранены.',
+                    error: 'Файл не содержит корректный JSON.',
                 }
             }
-            if (disposed || requestGeneration !== generation) {
-                if (parsed?.predictionGeneration)
-                    await predictions?.discardImport(
-                        parsed.predictionGeneration,
-                    )
+            if (repository.profile.userId)
                 return {
                     ok: false,
-                    error: 'Данные изменились во время импорта. Повторите импорт.',
+                    error: 'Для замены импортом сначала отключите синхронизацию на этом устройстве.',
                 }
-            }
-            const result = await this.importJson(JSON.stringify(parsed))
-            if (!result.ok && parsed?.predictionGeneration)
-                await predictions?.discardImport(parsed.predictionGeneration)
-            return result
+            return change<Result>(
+                async () => {
+                    await repository.replaceGuest(parsed, expectedVersion)
+                    return {ok: true}
+                },
+                {
+                    ok: false,
+                    error: 'Не удалось проверить или сохранить импортируемые данные. Текущие данные сохранены.',
+                },
+            )
         },
         hideFeedCacheError() {
             feeds.hideCacheError()
             publish()
         },
-        exportJson() {
-            return api.exportState()
-        },
-        async importJson(text: string): Promise<Result> {
-            let parsed: unknown
-            try {
-                parsed = JSON.parse(text)
-            } catch {
-                return {ok: false, error: 'Файл не содержит корректный JSON.'}
-            }
-            if (
-                !parsed ||
-                typeof parsed !== 'object' ||
-                !Array.isArray(
-                    (parsed as {data?: {folders?: unknown}; folders?: unknown})
-                        .data?.folders ??
-                        (parsed as {folders?: unknown}).folders,
-                )
-            )
-                return {
-                    ok: false,
-                    error: 'Выберите файл экспорта Start. с колонками и подписками.',
-                }
-            const result = await change(() => {
-                const imported = api.importState(parsed)
-                if (!imported.ok)
-                    return {
-                        ok: false,
-                        error:
-                            imported.error === 'storage'
-                                ? 'Не удалось сохранить данные на устройстве. Возможно, хранилище заполнено или недоступно. Текущие данные сохранены. Освободите место и повторите импорт.'
-                                : 'Не удалось импортировать данные.',
-                    }
-                cancelRequests()
-                restartPredictions()
-                return imported
-            })
-            if (result.ok) void refresh()
-            return result
-        },
         async reset() {
             cancelRequests()
             await change(async () => {
-                if (repository?.profile.userId && cloud)
+                if (repository.profile.userId && cloud)
                     await cloud.resetProfile()
-                else if (repository)
-                    await repository.replaceGuest({folders: []})
-                else api.resetState()
+                else await repository.replaceGuest({folders: []})
             })
-            restartPredictions()
         },
         createSyncProfile(phrase: string) {
             return (
@@ -1314,8 +1131,8 @@ export function createAppController({
             if (disposed) return
             disposed = true
             unsubscribeCloud?.()
-            unsubscribeRepository?.()
-            learning?.dispose()
+            unsubscribeRepository()
+            learning.dispose()
             predictions?.dispose()
             shadow?.dispose()
             semantics?.dispose()

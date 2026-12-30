@@ -1,11 +1,15 @@
 import {loadModel} from '../learning/cache.ts'
-import {applyCommand, command, domainState, legacyEntities} from './commands.ts'
+import {
+    applyCommand,
+    applyCommands,
+    domainState,
+    legacyEntities,
+} from './commands.ts'
 import {
     createLocalDatabase,
     recordMap,
     type LocalDatabase,
 } from './local-database.ts'
-import {migrateLegacy} from './migration.ts'
 import {normalizeClickObservation} from '../scripts/click-observations.js'
 import {normalizeStatePayload} from '../scripts/state-normalizers.js'
 import {
@@ -26,23 +30,31 @@ import {
     transferRecords,
 } from './profile-transfer.ts'
 
+export async function openActiveRepository(database: LocalDatabase) {
+    const key = await database.getMetadata<string>('active-profile')
+    if (
+        key &&
+        key !== 'guest' &&
+        (await database.profileVersion(key)) !== undefined
+    )
+        return createRepository(database, key)
+    return createRepository(database)
+}
+
 export async function createRepository(
     database = createLocalDatabase(),
     scope = 'guest',
 ) {
-    if (scope === 'guest') await migrateLegacy(database)
     let profile: Profile
     let records: EntityMap
     let base: EntityMap
     let outbox: OutboxEntry[]
     let cached: DomainState | undefined
+    let cachedVersion: number | undefined
     let queue = Promise.resolve()
     let closed = false
     const listeners = new Set<() => void>()
-    const channel =
-        typeof BroadcastChannel === 'undefined'
-            ? null
-            : new BroadcastChannel(`start:data:${scope}`)
+    let channel: BroadcastChannel | undefined
     async function reload() {
         const loaded = await database.load(scope)
         if (!loaded.profile) throw new Error('Local profile is unavailable')
@@ -67,21 +79,43 @@ export async function createRepository(
         )
         return result
     }
-    await reload()
-    const model = await loadModel(database, profile!)
-    cached = domainState(records!, profile!)
-    if (model)
-        cached.modelState = {
-            ...model,
-            interactionLog: cached.modelState.interactionLog,
-        }
-    if (channel)
-        channel.onmessage = () => {
+    if (
+        scope === 'guest' &&
+        (await database.profileVersion(scope)) === undefined
+    )
+        await database.initialize(newProfile())
+    // Subscribe before the first read. A second tab can commit while this
+    // tab is still loading its model cache. Serialize that update with startup.
+    if (typeof BroadcastChannel !== 'undefined') {
+        channel = new BroadcastChannel(`start:data:${scope}`)
+        channel.onmessage = ({data}) => {
             void enqueue(async () => {
-                await reload()
+                if (data?.version > profile.version) await reload()
+                // A failed write may have already reloaded this revision
+                // without publishing it to the controller.
                 notify(true)
             }).catch(() => {})
         }
+    }
+    try {
+        await enqueue(async () => {
+            await reload()
+            const model = await loadModel(database, profile).catch(
+                () => undefined,
+            )
+            cachedVersion = profile.version
+            cached = domainState(records, profile)
+            if (model)
+                cached.modelState = {
+                    ...model,
+                    interactionLog: cached.modelState.interactionLog,
+                }
+        })
+    } catch (error) {
+        closed = true
+        channel?.close()
+        throw error
+    }
 
     return {
         database,
@@ -89,7 +123,9 @@ export async function createRepository(
             return structuredClone(profile)
         },
         get state() {
+            if (cached && cachedVersion === profile.version) return cached
             cached = domainState(records, profile, cached)
+            cachedVersion = profile.version
             return cached
         },
         get pending() {
@@ -117,23 +153,19 @@ export async function createRepository(
                     : structuredClone(Array.isArray(cmds) ? cmds : [cmds])
             return enqueue(async () => {
                 for (let attempt = 0; attempt < 8; attempt++) {
-                    let nextRecords = records
-                    const effects: Entity[] = [],
-                        appended: OutboxEntry[] = []
+                    const batch =
+                        typeof inputs === 'function' ? inputs() : inputs
+                    if (!batch.length) return
+                    const {
+                        records: nextRecords,
+                        effects,
+                        applied,
+                    } = applyCommands(records, batch)
+                    if (!effects.length) return
+                    const appended: OutboxEntry[] = []
                     let sequence = profile.nextSequence
-                    // Functional updates are evaluated under the same queue
-                    // and retried against the latest committed profile.
-                    for (const input of typeof inputs === 'function'
-                        ? inputs()
-                        : inputs) {
-                        const result = applyCommand(nextRecords, input)
-                        nextRecords = result.records
-                        effects.push(...result.effects)
-                        if (
-                            result.effects.length &&
-                            profile.userId &&
-                            profile.epoch
-                        ) {
+                    if (profile.userId && profile.epoch) {
+                        for (const input of applied) {
                             if (!Number.isSafeInteger(sequence))
                                 throw new Error('Device sequence exhausted')
                             appended.push({
@@ -148,7 +180,6 @@ export async function createRepository(
                             })
                         }
                     }
-                    if (!effects.length) return
                     const next = {
                         ...profile,
                         version: profile.version + 1,
@@ -237,6 +268,26 @@ export async function createRepository(
                         input.learningEpoch = profile.learningEpoch!
                         input.snapshot = false
                         input.changes = []
+                    }
+                    // An unchanged pull has no effects. A snapshot or a
+                    // receipt can still replace data or retire queued commands.
+                    if (
+                        !input.snapshot &&
+                        !input.changes.length &&
+                        !input.receipts?.length &&
+                        profile.epoch === input.epoch &&
+                        profile.learningEpoch === input.learningEpoch &&
+                        profile.cursor === input.cursor
+                    ) {
+                        if (
+                            (await database.profileVersion(scope)) !==
+                            profile.version
+                        ) {
+                            await reload()
+                            notify(true)
+                            continue
+                        }
+                        return
                     }
                     const changedEpoch =
                         profile.epoch !== null && profile.epoch !== input.epoch
@@ -407,10 +458,6 @@ export async function createRepository(
                 const entities = file
                     ? transferRecords(file, next.generation)
                     : legacyEntities(legacy!.state, legacy!.observations, next)
-                if (legacy)
-                    for (const row of entities)
-                        if (row.kind === 'observation')
-                            row.data.ownerDeviceId = null
                 const committed = await database.reconcile(
                     profile,
                     next,
@@ -461,9 +508,7 @@ function legacyImport(payload: Record<string, any>) {
     if (payload.version !== undefined && ![1, 2].includes(payload.version))
         throw new Error('Неизвестная версия файла Start.')
     const raw = payload.data ?? payload
-    const state = normalizeStatePayload(raw, {
-        fullHistory: true,
-    }) as DomainState | null
+    const state = normalizeStatePayload(raw) as DomainState | null
     // The legacy normalizer skips malformed rows. An import replaces the
     // whole profile, so never accept a partially decoded file.
     const kept = (input: unknown, rows: unknown[]) =>

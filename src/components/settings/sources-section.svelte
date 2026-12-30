@@ -389,7 +389,6 @@
                                             aria-pressed={feed.isFavorite}
                                             onclick={() =>
                                                 controller.favorite(
-                                                    folder.id,
                                                     feed.id,
                                                     !feed.isFavorite,
                                                 )}
@@ -405,10 +404,7 @@
                                             icon="delete"
                                             label="Удалить подписку"
                                             onclick={() =>
-                                                controller.removeFeed(
-                                                    folder.id,
-                                                    feed.id,
-                                                )}
+                                                controller.removeFeed(feed.id)}
                                         />
                                     </div>
                                 {/if}

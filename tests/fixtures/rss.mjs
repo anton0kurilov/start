@@ -1,3 +1,32 @@
+import {build} from 'vite'
+import {fileURLToPath} from 'node:url'
+
+let bundle
+async function seedProfile(page, state) {
+    bundle ??= build({
+        configFile: false,
+        envFile: false,
+        logLevel: 'error',
+        build: {
+            write: false,
+            lib: {
+                entry: fileURLToPath(new URL('./seed.ts', import.meta.url)),
+                name: 'fixture',
+                formats: ['iife'],
+            },
+        },
+    }).then(([result]) => result.output[0].code)
+    await page.route(
+        '**/__seed',
+        (route) =>
+            route.fulfill({contentType: 'text/html', body: '<!doctype html>'}),
+        {times: 1},
+    )
+    await page.goto('/__seed')
+    await page.addScriptTag({content: await bundle})
+    await page.evaluate((state) => window.fixture.seed(state), state)
+}
+
 export const fixedTime = Date.parse('2026-11-10T12:00:00Z')
 export const widths = [1440, 1100, 900, 721, 720, 390, 320]
 export function initialState(count = 8) {
@@ -38,10 +67,7 @@ export async function preparePage(
     {state = initialState(), extra = () => 0, fail = () => false} = {},
 ) {
     await page.clock.install({time: fixedTime})
-    await page.addInitScript(
-        (state) => localStorage.setItem('start:rss:v1', JSON.stringify(state)),
-        state,
-    )
+    await seedProfile(page, state)
     await page.route('https://cors.kurilov.workers.dev/**', (route) =>
         route.fulfill({
             status: fail() ? 503 : 200,

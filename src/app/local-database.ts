@@ -6,7 +6,6 @@ import {
 } from './sync-types.ts'
 
 const STORES = ['profiles', 'records', 'base', 'outbox', 'metadata']
-type RecordRow = Entity & {scope: string}
 
 export function createLocalDatabase({
     factory = globalThis.indexedDB,
@@ -144,6 +143,16 @@ export function createLocalDatabase({
                 },
             )
         },
+        profileVersion(scope: string) {
+            return transaction<number | undefined>(
+                ['profiles'],
+                'readonly',
+                (tx, result) => {
+                    const request = tx.objectStore('profiles').get(scope)
+                    request.onsuccess = () => result(request.result?.version)
+                },
+            )
+        },
         async load(scope: string) {
             return transaction<{
                 profile: Profile | undefined
@@ -185,8 +194,8 @@ export function createLocalDatabase({
                 tx.objectStore('metadata').put({key, value})
             })
         },
-        initialize(profile: Profile, records: Entity[], backup?: unknown) {
-            const snapshot = structuredClone({profile, records, backup})
+        initialize(profile: Profile, records: Entity[] = []) {
+            const snapshot = structuredClone({profile, records})
             return transaction<boolean>(
                 STORES,
                 'readwrite',
@@ -202,11 +211,6 @@ export function createLocalDatabase({
                             tx.objectStore('records').put({
                                 ...record,
                                 scope: profile.key,
-                            })
-                        if (snapshot.backup !== undefined)
-                            tx.objectStore('metadata').put({
-                                key: 'legacy-backup',
-                                value: snapshot.backup,
                             })
                         result(true)
                     })
